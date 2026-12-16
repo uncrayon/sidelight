@@ -23,6 +23,8 @@ function describeError(e: unknown): string {
   return (e as Error)?.message || "Something went wrong while opening the file.";
 }
 
+let devOpened = false; // StrictMode runs effects twice in development
+
 export default function App() {
   const platform = useMemo(detectPlatform, []);
   const { pref, setPref } = useTheme();
@@ -132,14 +134,23 @@ export default function App() {
     jumpTo(index);
   };
 
-  // Development only, outside Tauri: ?open=/path/to/file.pdf loads a PDF served by Vite.
+  // Development only: ?open=/dev-files/x.pdf (browser) or VITE_BENCH=/dev-files/x.pdf (any
+  // webview, then runs src/dev/bench.ts) opens a PDF served by Vite.
   useEffect(() => {
-    if (!import.meta.env.DEV || inTauri()) return;
-    const url = new URLSearchParams(location.search).get("open");
+    if (!import.meta.env.DEV || devOpened) return;
+    const bench = import.meta.env.VITE_BENCH as string | undefined;
+    const url = bench || new URLSearchParams(location.search).get("open");
     if (!url) return;
+    devOpened = true;
+    const openedAt = performance.now();
     fetch(url)
       .then((r) => r.arrayBuffer())
       .then((b) => openFile({ name: url.split("/").pop() || "paper.pdf", data: new Uint8Array(b) }))
+      .then(async () => {
+        if (!bench) return;
+        const { runBench } = await import("./dev/bench");
+        await runBench(openedAt, (scale) => setZoom({ mode: "scale", scale }));
+      })
       .catch((e) => setError(describeError(e)));
   }, [openFile]);
 

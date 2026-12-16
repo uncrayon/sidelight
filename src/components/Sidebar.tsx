@@ -88,8 +88,7 @@ function Thumbnails({ paper, current, onJump }: { paper: LoadedPaper; current: n
               width={width}
               height={size.height * scale}
               root={root}
-              withText={false}
-              keep
+              kind="thumb"
               className="thumb-canvas"
               label=""
             />

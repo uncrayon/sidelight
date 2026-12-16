@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { pageLabel, type LoadedPaper } from "../lib/pdf";
 import { PageCanvas } from "./PageCanvas";
 
@@ -18,7 +18,7 @@ export const MIN_SCALE = 0.25;
 export const MAX_SCALE = 4;
 
 /** All pages in one scrolling column, like Ubuntu's Document Viewer. Pages render only near the view. */
-export function Viewer({ paper, zoom, jump, onScale, onPageChange, onZoomStep }: Props) {
+export const Viewer = memo(function Viewer({ paper, zoom, jump, onScale, onPageChange, onZoomStep }: Props) {
   const [el, setEl] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
 
@@ -113,7 +113,7 @@ export function Viewer({ paper, zoom, jump, onScale, onPageChange, onZoomStep }:
             width={s.width * scale}
             height={s.height * scale}
             root={el}
-            withText
+            kind="page"
             className="pdf-page"
             label={`Page ${pageLabel(paper, i)}`}
           />
@@ -121,4 +121,4 @@ export function Viewer({ paper, zoom, jump, onScale, onPageChange, onZoomStep }:
       </div>
     </div>
   );
-}
+});

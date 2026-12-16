@@ -26,8 +26,18 @@ export interface LoadedPaper {
   labels: string[] | null;
 }
 
+/** Decoders, character maps and fonts pdf.js loads on demand; see pdfjsAssets in vite.config.ts. */
+const assetUrl = (dir: string) => new URL(`pdfjs/${dir}/`, document.baseURI).href;
+
 export async function loadPaper(data: Uint8Array, fileName: string): Promise<LoadedPaper> {
-  const doc = await pdfjs.getDocument({ data }).promise;
+  const doc = await pdfjs.getDocument({
+    data,
+    wasmUrl: assetUrl("wasm"),
+    cMapUrl: assetUrl("cmaps"),
+    standardFontDataUrl: assetUrl("standard_fonts"),
+    iccUrl: assetUrl("iccs"),
+    verbosity: pdfjs.VerbosityLevel.ERRORS,
+  }).promise;
   const [sizes, labels, meta] = await Promise.all([
     pageSizes(doc),
     doc.getPageLabels().catch(() => null),
