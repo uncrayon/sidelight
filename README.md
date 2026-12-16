@@ -31,3 +31,7 @@ The look comes from the Smart Reader design system. `design/tokens.json` is its 
 - `src-tauri/` — the Rust side: window setup and the `read_pdf` command, which only reads PDF files.
 - `src/lib/` — pdf.js loading, file opening, platform detection.
 - `src/components/` — header bar, sidebar, viewer, chat panel.
+
+## License
+
+GNU General Public License v3.0 or later. See [LICENSE](LICENSE).
