@@ -30,16 +30,62 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # Stops before the long build when something it needs is missing.
       - name: Check the updater key and the version
         shell: bash
         env:
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           node -e '
             const key = require("./src-tauri/tauri.conf.json").plugins.updater.pubkey;
             if (!key) { console.error("plugins.updater.pubkey in tauri.conf.json is empty. See README, Releases."); process.exit(1); }
+            if (!process.env.TAURI_SIGNING_PRIVATE_KEY) { console.error("The TAURI_SIGNING_PRIVATE_KEY secret is empty. See README, Releases."); process.exit(1); }
             const v = "v" + require("./package.json").version, tag = process.env.TAG;
             if (tag && tag !== v) { console.error(`Tag ${tag} does not match package.json version ${v}.`); process.exit(1); }'
+
+      # Signs with the Developer ID certificate and notarizes when the five Apple secrets exist
+      # (README, Releases). Without any of them, the Mac app keeps its ad-hoc signature.
+      - name: Apple signing and notarization
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          names="APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_P8"
+          missing=""
+          for name in $names; do [ -n "${!name}" ] || missing="$missing $name"; done
+          if [ "$missing" = " $names" ]; then
+            echo "::warning::No Apple secrets: the Mac app gets an ad-hoc signature and is not notarized. See README, Releases."
+            exit 0
+          fi
+          if [ -n "$missing" ]; then
+            echo "::error::Some Apple secrets are set but these are empty:$missing. Set all five or none. See README, Releases."
+            exit 1
+          fi
+          key="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY.p8"
+          printf '%s\n' "$APPLE_API_KEY_P8" >"$key"
+          chmod 600 "$key"
+          # codesign needs Apple's intermediate certificate to build the chain to the root.
+          curl -fsSL https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          sudo security add-certificates -k /Library/Keychains/System.keychain "$RUNNER_TEMP/DeveloperIDG2CA.cer" ||
+            echo "The Developer ID G2 intermediate is already installed."
+          # The build gets these only when all are set: a missing secret arrives as an empty
+          # variable, and Tauri would try to import an empty certificate.
+          {
+            for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_ISSUER APPLE_API_KEY; do
+              printf '%s<<APPLE_EOF\n%s\nAPPLE_EOF\n' "$name" "${!name}"
+            done
+            echo "APPLE_API_KEY_PATH=$key"
+            # Overrides the ad-hoc "-" in tauri.macos.conf.json. Tauri signs with the imported
+            # certificate whose name contains this text.
+            echo "APPLE_SIGNING_IDENTITY=Developer ID Application"
+            echo "MACOS_SIGNED=1"
+          } >>"$GITHUB_ENV"
 
       - name: Linux build tools
         if: runner.os == 'Linux'
@@ -69,13 +115,7 @@ jobs:
           # Signs the update files, so installed apps accept only builds made here.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # macOS: sign with the Developer ID certificate, then notarize with Apple.
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # The Apple variables come from "Apple signing and notarization", only when all are set.
         with:
           tagName: v__VERSION__
           releaseName: Sidelight v__VERSION__
@@ -90,3 +130,19 @@ jobs:
             - **Linux**: `.deb` for Ubuntu and Debian, `.rpm` for Fedora, or the `.AppImage` for any distribution.
 
             Sidelight updates itself after that.
+
+      # The draft is not published yet, so a failure here keeps an unsigned Mac app from shipping.
+      - name: Check the Mac signature and notarization
+        if: runner.os == 'macOS' && env.MACOS_SIGNED == '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="src-tauri/target/${{ matrix.target }}/release/bundle/macos/Sidelight.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          info=$(codesign --display --verbose=4 "$app" 2>&1)
+          echo "$info" | grep -E '^(Authority|TeamIdentifier|Timestamp)'
+          echo "$info" | grep -q '^Authority=Developer ID Application:' ||
+            { echo "::error::The app is not signed with a Developer ID Application certificate."; exit 1; }
+          echo "$info" | grep -Eq 'flags=.*runtime' ||
+            { echo "::error::The app is signed without the hardened runtime, so notarization would reject it."; exit 1; }
+          xcrun stapler validate "$app"

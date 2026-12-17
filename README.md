@@ -83,7 +83,7 @@ npx tauri icon design/logo.svg && rm -rf src-tauri/icons/android src-tauri/icons
 
 ## Releases
 
-`.github/workflows/release.yml` builds for Apple silicon and Intel Macs, Windows and Linux, signs and notarizes the Mac app, signs the update files, and puts it all in a draft release.
+`.github/workflows/release.yml` builds for Apple silicon and Intel Macs, Windows and Linux, signs and notarizes the Mac app when the Apple secrets are set, signs the update files, and puts it all in a draft release. On a public repository GitHub's runners cost nothing.
 
 ### Once
 
@@ -102,15 +102,14 @@ npx tauri icon design/logo.svg && rm -rf src-tauri/icons/android src-tauri/icons
    gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD
    ```
 
-   For macOS, export your **Developer ID Application** certificate from Keychain Access as a `.p12` file with a password, then:
+   For macOS, five more secrets have Apple sign and notarize the app. Set all five or none: without them the Mac app gets an ad-hoc signature and macOS warns before opening it. You need a **Developer ID Application** certificate exported from Keychain Access as a `.p12` file with a password, and an App Store Connect API key with Developer access (App Store Connect > Users and Access > Integrations > Team Keys; Apple lets you download its `.p8` file only once). Both belong to your developer account, not to one app, so the ones from another app work here too.
 
    ```bash
-   base64 -i DeveloperID.p12 | gh secret set APPLE_CERTIFICATE
+   base64 < DeveloperID.p12 | gh secret set APPLE_CERTIFICATE
    gh secret set APPLE_CERTIFICATE_PASSWORD
-   gh secret set APPLE_SIGNING_IDENTITY   # e.g. Developer ID Application: Your Name (TEAMID); see: security find-identity -v -p codesigning
-   gh secret set APPLE_ID                 # your Apple Account email
-   gh secret set APPLE_PASSWORD           # an app-specific password from account.apple.com
-   gh secret set APPLE_TEAM_ID
+   gh secret set APPLE_API_ISSUER   # the Issuer ID above the keys table
+   gh secret set APPLE_API_KEY      # the key's Key ID
+   gh secret set APPLE_API_KEY_P8 < AuthKey_KEYID.p8
    ```
 
 3. Installed apps download updates from this repository's releases, so the repository has to be public before the first release that people install.
@@ -119,6 +118,7 @@ npx tauri icon design/logo.svg && rm -rf src-tauri/icons/android src-tauri/icons
 
 ```bash
 npm version 0.2.0 --no-git-tag-version
+# also set version = "0.2.0" in src-tauri/Cargo.toml
 git commit -am "Sidelight 0.2.0"
 git tag v0.2.0
 git push origin main v0.2.0
