@@ -1,0 +1,100 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { inTauri } from "./platform";
+
+export type ProviderKind = "claude" | "codex" | "api";
+export type ProviderState = "ready" | "signedOut" | "missing" | "noKey";
+
+export interface Provider {
+  id: string;
+  name: string;
+  kind: ProviderKind;
+  baseUrl: string | null;
+  keyUrl: string | null;
+  needsKey: boolean;
+  custom: boolean;
+  maxPaperChars: number;
+  state: ProviderState;
+  version: string | null;
+  model: string | null;
+  keyHint: string | null;
+}
+
+export interface Overview {
+  providers: Provider[];
+  defaultProvider: string | null;
+  web: boolean;
+}
+
+export type ChatEvent =
+  | { type: "status"; text: string }
+  | { type: "delta"; text: string }
+  | { type: "replace"; text: string }
+  | { type: "done" }
+  | { type: "error"; message: string; kind: "signIn" | "key" | "other" };
+
+export interface PaperContext {
+  title: string;
+  text: string;
+  pages: number;
+  partial: boolean;
+}
+
+export interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+/** The provider used when none is chosen: the default if it's ready, else the first ready one. */
+export function pickProvider(o: Overview | null, preferred?: string | null): Provider | null {
+  if (!o) return null;
+  const ready = o.providers.filter((p) => p.state === "ready");
+  return (
+    ready.find((p) => p.id === preferred) ?? ready.find((p) => p.id === o.defaultProvider) ?? ready[0] ?? null
+  );
+}
+
+/** "Claude · your plan", "OpenRouter · deepseek/deepseek-r1" */
+export function providerLabel(p: Provider): string {
+  if (p.kind === "claude") return `Claude${p.model ? ` ${p.model}` : ""} · your plan`;
+  if (p.kind === "codex") return `Codex${p.model ? ` ${p.model}` : ""} · your plan`;
+  return p.model ? `${p.name} · ${p.model}` : p.name;
+}
+
+/** Development only: ?mockai in a plain browser answers from src/dev/mockAi.ts. */
+const mocked = () => !inTauri() && new URLSearchParams(location.search).has("mockai");
+
+const call = <T>(cmd: string, args?: Record<string, unknown>) => {
+  if (import.meta.env.DEV && mocked()) return import("../dev/mockAi").then((m) => m.mockCall(cmd) as T);
+  if (!inTauri()) return Promise.reject(new Error("Models are available in the desktop app."));
+  return invoke<T>(cmd, args);
+};
+
+export const ai = {
+  overview: () => call<Overview>("ai_overview"),
+  setDefault: (provider: string | null) => call<void>("ai_set_default", { provider }),
+  setModel: (provider: string, model: string | null) => call<void>("ai_set_model", { provider, model }),
+  setWeb: (web: boolean) => call<void>("ai_set_web", { web }),
+  setKey: (provider: string, key: string) => call<string>("ai_set_key", { provider, key }),
+  removeKey: (provider: string) => call<void>("ai_remove_key", { provider }),
+  addCustom: (name: string, baseUrl: string, key: string | null) => call<string>("ai_add_custom", { name, baseUrl, key }),
+  removeCustom: (provider: string) => call<void>("ai_remove_custom", { provider }),
+  models: (provider: string) => call<string[]>("ai_models", { provider }),
+  cancel: (id: string) => call<void>("ai_cancel", { id }),
+
+  /** Streams the answer through onEvent; resolves when it ends or is stopped. */
+  ask(
+    request: { id: string; provider: string; web: boolean; paper: PaperContext; messages: ChatTurn[] },
+    onEvent: (e: ChatEvent) => void,
+  ): Promise<void> {
+    if (import.meta.env.DEV && mocked()) return import("../dev/mockAi").then((m) => m.mockAsk(onEvent));
+    if (!inTauri()) {
+      onEvent({ type: "error", message: "Models are available in the desktop app.", kind: "other" });
+      return Promise.resolve();
+    }
+    const channel = new Channel<ChatEvent>();
+    channel.onmessage = onEvent;
+    return invoke<void>("ai_ask", { request, onEvent: channel });
+  },
+};
+
+export const errorText = (e: unknown) => (typeof e === "string" ? e : (e as Error)?.message ?? "Something went wrong.");

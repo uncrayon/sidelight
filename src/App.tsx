@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ChatPanel } from "./components/ChatPanel";
+import { ChatPanel, type Quote } from "./components/ChatPanel";
 import { EmptyState } from "./components/EmptyState";
 import { HeaderBar } from "./components/HeaderBar";
 import { MainMenu } from "./components/MainMenu";
+import { SelectionMenu } from "./components/SelectionMenu";
+import { SettingsView } from "./components/Settings";
 import { Sidebar, type SidebarView } from "./components/Sidebar";
 import { MAX_SCALE, MIN_SCALE, Viewer, type Zoom } from "./components/Viewer";
 import { useTheme } from "./hooks/useTheme";
+import { ai, type Overview } from "./lib/ai";
 import { pickPdf, readPdfPath, type PickedFile } from "./lib/files";
 import { loadOutline, loadPaper, pageLabel, type LoadedPaper, type OutlineEntry, type PDFDocumentProxy } from "./lib/pdf";
 import { detectPlatform, inTauri } from "./lib/platform";
@@ -40,6 +43,10 @@ export default function App() {
   const [sidebarView, setSidebarView] = useState<SidebarView>("pages");
   const [chatOpen, setChatOpen] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const [quote, setQuote] = useState<Quote | null>(null);
+  const [viewerEl, setViewerEl] = useState<HTMLDivElement | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -59,6 +66,7 @@ export default function App() {
       setCurrent(0);
       setZoom({ mode: "fit-width" });
       setJump(null);
+      setQuote(null);
       setOutline(null);
       loadOutline(next.doc)
         .then(setOutline)
@@ -138,6 +146,14 @@ export default function App() {
   // webview, then runs src/dev/bench.ts) opens a PDF served by Vite.
   useEffect(() => {
     if (!import.meta.env.DEV || devOpened) return;
+    const ask = import.meta.env.VITE_ASK as string | undefined;
+    if (ask) {
+      devOpened = true;
+      import("./dev/askProbe").then(({ runAskProbe }) =>
+        runAskProbe(ask, import.meta.env.VITE_ASK_PROVIDER, import.meta.env.VITE_ASK_Q || "In two sentences, what does this paper show? Cite pages."),
+      );
+      return;
+    }
     const bench = import.meta.env.VITE_BENCH as string | undefined;
     const url = bench || new URLSearchParams(location.search).get("open");
     if (!url) return;
@@ -153,6 +169,23 @@ export default function App() {
       })
       .catch((e) => setError(describeError(e)));
   }, [openFile]);
+
+  // Which models are ready. Checking Claude and Codex runs their apps, so it takes a moment.
+  const refreshOverview = useCallback(async () => {
+    try {
+      setOverview(await ai.overview());
+    } catch {
+      setOverview({ providers: [], defaultProvider: null, web: true });
+    }
+  }, []);
+  useEffect(() => {
+    refreshOverview();
+  }, [refreshOverview]);
+
+  const askAbout = useCallback((q: Quote) => {
+    setQuote(q);
+    setChatOpen(true);
+  }, []);
 
   // The window's own title, for the taskbar and window switcher.
   const title = paper ? (paper.title ?? paper.fileName) : "Smart Reader";
@@ -218,6 +251,7 @@ export default function App() {
       if (mod && key === "o") return handled(), void pickAndOpen();
       if (mod && key === "q") return handled(), quit();
       if (e.key === "F10") return handled(), setMenuOpen((o) => !o);
+      if (mod && e.key === ",") return handled(), setSettingsOpen(true);
       if (!paper) return;
       if (mod && key === "w") return handled(), closePaper();
       if (e.key === "F9") return handled(), setSidebarOpen((o) => !o);
@@ -264,6 +298,7 @@ export default function App() {
           onClose={quit}
           canCloseDocument={!!paper}
           onCloseDocument={closePaper}
+          onSettings={() => setSettingsOpen(true)}
           onDismiss={() => setMenuOpen(false)}
         />
       )}
@@ -288,8 +323,22 @@ export default function App() {
               onScale={onScale}
               onPageChange={setCurrent}
               onZoomStep={zoomStep}
+              onViewerElement={setViewerEl}
             />
-            {chatOpen && <ChatPanel />}
+            <SelectionMenu viewer={viewerEl} onAsk={askAbout} />
+            {chatOpen && (
+              <ChatPanel
+                key={`chat-${loadId}`}
+                paper={paper}
+                current={current}
+                overview={overview}
+                quote={quote}
+                onQuoteChange={setQuote}
+                onOpenSettings={() => setSettingsOpen(true)}
+                onRecheck={refreshOverview}
+                onJump={jumpTo}
+              />
+            )}
             {error && (
               <div className="toast sr-osd" role="alert">
                 {error}
@@ -300,6 +349,16 @@ export default function App() {
           <EmptyState dragging={dragging} loading={loading} error={error} onOpen={pickAndOpen} />
         )}
       </div>
+      {settingsOpen && (
+        <div className="settings-layer">
+          <SettingsView
+            platform={platform}
+            overview={overview}
+            onChanged={refreshOverview}
+            onBack={() => setSettingsOpen(false)}
+          />
+        </div>
+      )}
     </div>
   );
 }

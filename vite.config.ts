@@ -62,6 +62,8 @@ export default defineConfig(() => ({
   server: {
     port: 1420,
     strictPort: true,
+    // The dev probes (src/dev) report through console.warn; show it in the terminal.
+    forwardConsole: { unhandledErrors: true, logLevels: ["warn", "error"] },
     host: host || false,
     hmr: host
       ? {

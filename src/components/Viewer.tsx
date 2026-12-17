@@ -11,6 +11,8 @@ interface Props {
   onScale: (scale: number) => void;
   onPageChange: (index: number) => void;
   onZoomStep: (direction: 1 | -1) => void;
+  /** The scrolling element, for the selection toolbar. */
+  onViewerElement?: (el: HTMLDivElement | null) => void;
 }
 
 const PAD = 24; // --space-xl around and between pages
@@ -18,9 +20,13 @@ export const MIN_SCALE = 0.25;
 export const MAX_SCALE = 4;
 
 /** All pages in one scrolling column, like Ubuntu's Document Viewer. Pages render only near the view. */
-export const Viewer = memo(function Viewer({ paper, zoom, jump, onScale, onPageChange, onZoomStep }: Props) {
+export const Viewer = memo(function Viewer({ paper, zoom, jump, onScale, onPageChange, onZoomStep, onViewerElement }: Props) {
   const [el, setEl] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
+
+  useEffect(() => {
+    onViewerElement?.(el);
+  }, [el, onViewerElement]);
 
   useLayoutEffect(() => {
     if (!el) return;

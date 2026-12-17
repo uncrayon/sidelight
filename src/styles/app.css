@@ -395,3 +395,287 @@ textarea,
   font-size: 14px;
   line-height: 20px;
 }
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Chat */
+.chat-suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-s);
+  margin-top: var(--space-m);
+}
+.chat-suggestions .sr-btn {
+  justify-content: flex-start;
+  height: auto;
+  min-height: var(--control-height);
+  padding: var(--space-s) var(--space-m);
+  white-space: normal;
+  text-align: left;
+  font-weight: 400;
+}
+.chat-error {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-s);
+  padding: var(--space-s) var(--space-m);
+  border-radius: var(--radius-button);
+  background: color-mix(in srgb, var(--destructive) 10%, transparent);
+}
+.sr-msg-user {
+  white-space: pre-wrap;
+}
+.sr-composer textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: none;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.composer-quote {
+  align-items: center;
+}
+.composer-quote span {
+  flex: 1;
+}
+.composer-menu-anchor {
+  position: relative;
+}
+.menu.composer-menu {
+  top: auto;
+  bottom: calc(100% + 4px);
+  left: 0;
+  right: auto;
+}
+.menu-item[aria-checked="true"] {
+  font-weight: 700;
+}
+.menu-item .lucide {
+  margin-left: auto;
+  width: 16px;
+  height: 16px;
+}
+.sr-source {
+  border: 0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* A model's answer */
+.answer {
+  font-size: 14px;
+  line-height: 22px;
+  overflow-wrap: anywhere;
+}
+.answer > :first-child {
+  margin-top: 0;
+}
+.answer > :last-child {
+  margin-bottom: 0;
+}
+.answer p,
+.answer ul,
+.answer ol,
+.answer pre,
+.answer table,
+.answer blockquote {
+  margin: 0 0 var(--space-m);
+}
+.answer ul,
+.answer ol {
+  padding-left: var(--space-xl);
+}
+.answer li + li {
+  margin-top: var(--space-xs);
+}
+.answer h1,
+.answer h2,
+.answer h3,
+.answer h4 {
+  margin: var(--space-l) 0 var(--space-s);
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 700;
+}
+.answer code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--hover-bg);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+.answer pre {
+  padding: var(--space-s) var(--space-m);
+  border-radius: var(--radius-button);
+  background: var(--hover-bg);
+  overflow-x: auto;
+}
+.answer pre code {
+  padding: 0;
+  background: none;
+}
+.answer blockquote {
+  padding-left: var(--space-m);
+  box-shadow: inset 3px 0 var(--border);
+  color: var(--fg-dim);
+}
+.answer table {
+  border-collapse: collapse;
+  font-size: 13px;
+  display: block;
+  overflow-x: auto;
+}
+.answer th,
+.answer td {
+  padding: var(--space-xs) var(--space-s);
+  border: 1px solid var(--border);
+}
+.answer .katex-display {
+  margin: var(--space-s) 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.answer .sr-cite {
+  vertical-align: 1px;
+  margin: 0 1px;
+  border: 0;
+  cursor: pointer;
+  text-decoration: none;
+}
+.answer .sr-cite-knowledge {
+  border: 1px dashed currentColor;
+  cursor: help;
+}
+
+/* The toolbar over selected text */
+.selection-menu {
+  position: fixed;
+  z-index: 25;
+  transform: translate(-50%, calc(-100% - 8px));
+}
+
+/* Settings: a layer over the reader, so the paper and chat stay as they were */
+.settings-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  background: var(--window-bg);
+}
+.app-body.settings {
+  overflow: auto;
+  justify-content: center;
+}
+.settings-page {
+  width: 100%;
+  max-width: 680px;
+  padding: var(--space-xl) var(--space-xl) var(--space-2xl);
+}
+.settings-page h1 {
+  margin: 0 0 var(--space-s);
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 800;
+}
+.settings-page > p {
+  margin: 0 0 var(--space-l);
+}
+.settings-page .sr-list {
+  margin-bottom: var(--space-s);
+}
+.settings-page > .sr-group-label {
+  display: block;
+  margin-top: var(--space-l);
+  padding-left: 0;
+}
+.settings-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.settings-group-head .sr-group-label {
+  padding-left: 0;
+}
+.settings-loading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-s);
+  color: var(--fg-dim);
+}
+.settings-note {
+  margin: 0;
+}
+.settings-note code,
+.settings-command code {
+  font-family: var(--font-mono);
+}
+.settings-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-s);
+  padding: var(--space-m) var(--space-m) var(--space-m) calc(var(--space-m) * 2 + 32px);
+  box-shadow: inset 0 1px var(--border);
+}
+.settings-command {
+  display: flex;
+  align-items: center;
+  gap: var(--space-s);
+  padding: var(--space-xs) var(--space-xs) var(--space-xs) var(--space-m);
+  border-radius: var(--radius-button);
+  background: var(--hover-bg);
+}
+.settings-command code {
+  flex: 1;
+}
+.settings-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-s);
+}
+.settings-error {
+  color: var(--destructive);
+}
+.settings-select {
+  max-width: 220px;
+  font-weight: 400;
+}
+.settings-model-entry {
+  width: 160px;
+  flex: none;
+}
+.settings-model-loading {
+  width: 16px;
+  height: 16px;
+  color: var(--fg-dim);
+}
+.settings-add {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.settings-add:hover {
+  background: var(--hover-bg);
+}
+.settings-add .sr-row-icon,
+.settings-detail + li > .settings-add {
+  box-shadow: none;
+}
+.sr-list > li + li > .settings-add {
+  box-shadow: inset 0 1px var(--border);
+}

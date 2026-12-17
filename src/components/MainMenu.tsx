@@ -5,6 +5,7 @@ interface Props {
   theme: ThemePref;
   onTheme: (t: ThemePref) => void;
   onOpen: () => void;
+  onSettings: () => void;
   onClose: () => void;
   canCloseDocument: boolean;
   onCloseDocument: () => void;
@@ -63,6 +64,9 @@ export function MainMenu(p: Props) {
         </button>
       )}
       <div className="menu-sep" />
+      <button className="menu-item" role="menuitem" onClick={act(p.onSettings)}>
+        Settings…<kbd>Ctrl+,</kbd>
+      </button>
       <button className="menu-item" role="menuitem" onClick={act(p.onClose)}>
         Quit<kbd>Ctrl+Q</kbd>
       </button>

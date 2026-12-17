@@ -1,4 +1,8 @@
+mod ai;
+
 use std::path::PathBuf;
+
+use tauri::Manager;
 
 /// Reads a PDF the person picked or dropped. Refuses anything that is not a PDF file,
 /// so the web side cannot use this command to read other files.
@@ -27,7 +31,25 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![read_pdf])
+        .setup(|app| {
+            let config = app.path().app_config_dir()?;
+            app.manage(ai::AiState::new(config));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            read_pdf,
+            ai::ai_overview,
+            ai::ai_set_default,
+            ai::ai_set_model,
+            ai::ai_set_web,
+            ai::ai_set_key,
+            ai::ai_remove_key,
+            ai::ai_add_custom,
+            ai::ai_remove_custom,
+            ai::ai_models,
+            ai::ai_ask,
+            ai::ai_cancel,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Smart Reader");
 }
