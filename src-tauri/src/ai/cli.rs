@@ -21,22 +21,75 @@ pub struct CliStatus {
     pub version: Option<String>,
 }
 
-/// Desktop launchers often start apps with a short PATH, so look in the usual install
-/// folders too.
-pub fn find(name: &str) -> Option<PathBuf> {
+/// Finds a CLI. Apps opened from the Dock, Finder or a desktop menu get a short PATH, so
+/// look in the usual install folders too, and as a last resort in the login shell's PATH.
+pub async fn find(name: &str) -> Option<PathBuf> {
     let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ""] } else { &[""] };
+    let look = |dirs: &[PathBuf]| dirs.iter().flat_map(|d| exts.iter().map(move |e| d.join(format!("{name}{e}")))).find(|p| p.is_file());
+    match look(&usual_dirs()) {
+        Some(p) => Some(p),
+        None => look(login_path().await),
+    }
+}
+
+/// PATH plus the folders that installers for Claude Code, npm, nvm and Homebrew use.
+fn usual_dirs() -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     if let Some(h) = &home {
         for d in [".local/bin", ".claude/local", ".npm-global/bin", ".bun/bin", ".volta/bin", ".cargo/bin"] {
             dirs.push(h.join(d));
         }
+        // nvm keeps a folder per Node version; try the newest first.
+        if let Ok(entries) = std::fs::read_dir(h.join(".nvm/versions/node")) {
+            let version = |p: &PathBuf| -> Vec<u32> {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                name.trim_start_matches('v').split('.').map(|n| n.parse().unwrap_or(0)).collect()
+            };
+            let mut nvm: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            nvm.sort_by_key(|p| std::cmp::Reverse(version(p)));
+            dirs.extend(nvm.into_iter().map(|p| p.join("bin")));
+        }
     }
     dirs.extend(["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"].map(PathBuf::from));
     if let Some(appdata) = std::env::var_os("APPDATA") {
         dirs.push(PathBuf::from(appdata).join("npm"));
     }
-    dirs.iter().flat_map(|d| exts.iter().map(move |e| d.join(format!("{name}{e}")))).find(|p| p.is_file())
+    dirs
+}
+
+static LOGIN_PATH: tokio::sync::OnceCell<Vec<PathBuf>> = tokio::sync::OnceCell::const_new();
+
+/// The login shell's PATH, which knows about version managers like asdf, mise or fnm.
+/// Asked at most once; not on Windows, where apps already get the full PATH.
+async fn login_path() -> &'static [PathBuf] {
+    LOGIN_PATH.get_or_init(|| async { shell_path().await.map(|p| std::env::split_paths(&p).collect()).unwrap_or_default() }).await
+}
+
+async fn shell_path() -> Option<String> {
+    if cfg!(windows) {
+        return None;
+    }
+    const MARK: &str = "__SIDELIGHT_PATH__";
+    let shell = std::env::var_os("SHELL")?;
+    let fut = Command::new(shell)
+        .args(["-ilc", &format!("printf '%s%s%s' {MARK} \"$PATH\" {MARK}")])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(Duration::from_secs(5), fut).await.ok()?.ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (_, rest) = text.split_once(MARK)?;
+    let (path, _) = rest.split_once(MARK)?;
+    Some(path.to_string())
+}
+
+/// The PATH a CLI runs with: its own folder first, so an npm-installed CLI finds the `node`
+/// installed beside it, then the folders `find` looked in.
+fn child_path(bin: &Path) -> Option<std::ffi::OsString> {
+    let dirs = bin.parent().map(Path::to_path_buf).into_iter().chain(usual_dirs()).chain(LOGIN_PATH.get().into_iter().flatten().cloned());
+    std::env::join_paths(dirs).ok()
 }
 
 /// Variables that mark a process as running inside Claude Code. If the app was started from
@@ -55,6 +108,9 @@ const NESTED_VARS: &[&str] = &[
 
 fn command(bin: &Path) -> Command {
     let mut cmd = Command::new(bin);
+    if let Some(path) = child_path(bin) {
+        cmd.env("PATH", path);
+    }
     for v in NESTED_VARS {
         cmd.env_remove(v);
     }
@@ -70,7 +126,7 @@ async fn output(bin: &Path, args: &[&str]) -> Option<std::process::Output> {
 }
 
 pub async fn claude_status() -> CliStatus {
-    let Some(bin) = find("claude") else { return CliStatus { installed: false, signed_in: false, version: None } };
+    let Some(bin) = find("claude").await else { return CliStatus { installed: false, signed_in: false, version: None } };
     let (version, auth) = tokio::join!(output(&bin, &["--version"]), output(&bin, &["auth", "status", "--json"]));
     let version = version.and_then(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().next().map(String::from));
     let signed_in = auth
@@ -80,7 +136,7 @@ pub async fn claude_status() -> CliStatus {
 }
 
 pub async fn codex_status() -> CliStatus {
-    let Some(bin) = find("codex") else { return CliStatus { installed: false, signed_in: false, version: None } };
+    let Some(bin) = find("codex").await else { return CliStatus { installed: false, signed_in: false, version: None } };
     let (version, login) = tokio::join!(output(&bin, &["--version"]), output(&bin, &["login", "status"]));
     let version = version.and_then(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().last().map(String::from));
     let signed_in = login.is_some_and(|o| {
@@ -90,23 +146,34 @@ pub async fn codex_status() -> CliStatus {
     CliStatus { installed: true, signed_in, version }
 }
 
-/// An empty folder for one question, removed when dropped.
-struct Scratch(PathBuf);
+/// Files for one question, removed when dropped. The CLI runs in `work`, an empty folder;
+/// anything else we hand it (the instructions) sits beside that folder, not inside it.
+struct Scratch {
+    base: PathBuf,
+    work: PathBuf,
+}
 
 impl Scratch {
     fn new() -> Result<Scratch, String> {
         static N: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir()
-            .join("smart-reader")
+        let base = std::env::temp_dir()
+            .join("sidelight")
             .join(format!("q-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create a scratch folder: {e}"))?;
-        Ok(Scratch(dir))
+        let work = base.join("work");
+        std::fs::create_dir_all(&work).map_err(|e| format!("Could not create a scratch folder: {e}"))?;
+        Ok(Scratch { base, work })
+    }
+
+    fn file(&self, name: &str, contents: &str) -> Result<PathBuf, String> {
+        let path = self.base.join(name);
+        std::fs::write(&path, contents).map_err(|e| format!("Could not write {name}: {e}"))?;
+        Ok(path)
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(&self.base);
     }
 }
 
@@ -120,13 +187,17 @@ pub struct Ask<'a> {
 const WEB_TOOLS: &str = "WebSearch,WebFetch";
 
 pub async fn ask_claude(ask: Ask<'_>, emit: &mut (dyn FnMut(ChatEvent) + Send)) -> Result<(), ChatEvent> {
-    let bin = find("claude").ok_or_else(|| error("Claude Code isn't installed on this computer.", ErrorKind::Other))?;
+    let bin = find("claude").await.ok_or_else(|| error("Claude Code isn't installed on this computer.", ErrorKind::Other))?;
     let scratch = Scratch::new().map_err(|e| error(e, ErrorKind::Other))?;
     let mut cmd = command(&bin);
     cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
         // Nothing from the person's own setup: no MCP servers, hooks, plugins or saved sessions.
         .args(["--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence"])
-        .args(["--permission-mode", "dontAsk", "--system-prompt", ask.system]);
+        .args(["--permission-mode", "dontAsk"])
+        // From a file: Windows can't pass a multi-line argument to npm's claude.cmd, and
+        // cmd.exe caps a command line at 8191 characters.
+        .arg("--system-prompt-file")
+        .arg(scratch.file("system.md", ask.system).map_err(|e| error(e, ErrorKind::Other))?);
     if ask.web {
         cmd.args(["--tools", WEB_TOOLS, "--allowedTools", WEB_TOOLS]);
     } else {
@@ -136,7 +207,7 @@ pub async fn ask_claude(ask: Ask<'_>, emit: &mut (dyn FnMut(ChatEvent) + Send)) 
         cmd.args(["--model", m]);
     }
     let mut parser = ClaudeStream::default();
-    run(cmd, &scratch.0, ask.prompt, |line| parser.feed(line), emit).await?;
+    run(cmd, &scratch.work, ask.prompt, |line| parser.feed(line), emit).await?;
     if !parser.finished {
         return Err(error("Claude stopped before finishing its answer.", ErrorKind::Other));
     }
@@ -144,10 +215,10 @@ pub async fn ask_claude(ask: Ask<'_>, emit: &mut (dyn FnMut(ChatEvent) + Send)) 
 }
 
 pub async fn ask_codex(ask: Ask<'_>, emit: &mut (dyn FnMut(ChatEvent) + Send)) -> Result<(), ChatEvent> {
-    let bin = find("codex").ok_or_else(|| error("Codex isn't installed on this computer.", ErrorKind::Other))?;
+    let bin = find("codex").await.ok_or_else(|| error("Codex isn't installed on this computer.", ErrorKind::Other))?;
     let scratch = Scratch::new().map_err(|e| error(e, ErrorKind::Other))?;
     let mut cmd = command(&bin);
-    let dir = scratch.0.to_string_lossy().to_string();
+    let dir = scratch.work.to_string_lossy().to_string();
     // --search belongs to codex itself, before the exec subcommand.
     if ask.web {
         cmd.arg("--search");
@@ -180,7 +251,7 @@ pub async fn ask_codex(ask: Ask<'_>, emit: &mut (dyn FnMut(ChatEvent) + Send)) -
     cmd.arg("-");
     let prompt = format!("{}\n\n{}", ask.system, ask.prompt);
     let mut parser = CodexStream::default();
-    let stderr = run(cmd, &scratch.0, &prompt, |line| parser.feed(line), emit).await?;
+    let stderr = run(cmd, &scratch.work, &prompt, |line| parser.feed(line), emit).await?;
     if !parser.finished {
         let last = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("Codex stopped before finishing its answer.");
         return Err(codex_error(last));

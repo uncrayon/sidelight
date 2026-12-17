@@ -92,3 +92,16 @@ async function destPage(doc: PDFDocumentProxy, dest: string | unknown[] | null):
 export function pageLabel(paper: LoadedPaper, index: number): string {
   return paper.labels?.[index] || String(index + 1);
 }
+
+/** The first page as a small JPEG data URL, for the library. */
+export async function renderCover(doc: PDFDocumentProxy, width = 240): Promise<string> {
+  const page = await doc.getPage(1);
+  const viewport = page.getViewport({ scale: width / page.getViewport({ scale: 1 }).width });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(viewport.width);
+  canvas.height = Math.round(viewport.height);
+  await page.render({ canvas, viewport }).promise;
+  const url = canvas.toDataURL("image/jpeg", 0.72);
+  canvas.width = canvas.height = 0;
+  return url;
+}

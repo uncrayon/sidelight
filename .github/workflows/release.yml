@@ -1,0 +1,92 @@
+# Builds Sidelight for macOS, Windows and Linux and attaches everything to a draft release.
+# Start it by pushing a version tag (git tag v0.2.0 && git push origin v0.2.0), then
+# publish the draft on GitHub. Installed apps update from the latest published release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          # The oldest supported Ubuntu, so the Linux build runs on older systems too.
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check the updater key and the version
+        shell: bash
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          node -e '
+            const key = require("./src-tauri/tauri.conf.json").plugins.updater.pubkey;
+            if (!key) { console.error("plugins.updater.pubkey in tauri.conf.json is empty. See README, Releases."); process.exit(1); }
+            const v = "v" + require("./package.json").version, tag = process.env.TAG;
+            if (tag && tag !== v) { console.error(`Tag ${tag} does not match package.json version ${v}.`); process.exit(1); }'
+
+      - name: Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libdbus-1-dev pkg-config patchelf
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: ${{ matrix.target }}
+
+      - run: npm ci
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Signs the update files, so installed apps accept only builds made here.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # macOS: sign with the Developer ID certificate, then notarize with Apple.
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          tagName: v__VERSION__
+          releaseName: Sidelight v__VERSION__
+          releaseDraft: true
+          prerelease: false
+          args: --target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json
+          releaseBody: |
+            Download the file for your computer:
+
+            - **macOS**: `.dmg`. `aarch64` is for Apple silicon (M1 and later), `x64` for Intel Macs.
+            - **Windows**: the `-setup.exe`. Windows may say it protected your PC, because the app isn't signed for Windows yet. Choose **More info**, then **Run anyway**.
+            - **Linux**: `.deb` for Ubuntu and Debian, `.rpm` for Fedora, or the `.AppImage` for any distribution.
+
+            Sidelight updates itself after that.

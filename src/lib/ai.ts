@@ -79,14 +79,17 @@ export const ai = {
   addCustom: (name: string, baseUrl: string, key: string | null) => call<string>("ai_add_custom", { name, baseUrl, key }),
   removeCustom: (provider: string) => call<void>("ai_remove_custom", { provider }),
   models: (provider: string) => call<string[]>("ai_models", { provider }),
-  cancel: (id: string) => call<void>("ai_cancel", { id }),
+  cancel: (id: string) => {
+    if (import.meta.env.DEV && mocked()) return import("../dev/mockAi").then((m) => m.mockCancel(id));
+    return call<void>("ai_cancel", { id });
+  },
 
   /** Streams the answer through onEvent; resolves when it ends or is stopped. */
   ask(
-    request: { id: string; provider: string; web: boolean; paper: PaperContext; messages: ChatTurn[] },
+    request: { id: string; provider: string; web: boolean; paper: PaperContext; messages: ChatTurn[]; mode?: "chat" | "cards" },
     onEvent: (e: ChatEvent) => void,
   ): Promise<void> {
-    if (import.meta.env.DEV && mocked()) return import("../dev/mockAi").then((m) => m.mockAsk(onEvent));
+    if (import.meta.env.DEV && mocked()) return import("../dev/mockAi").then((m) => m.mockAsk(onEvent, request.mode ?? "chat", request.id));
     if (!inTauri()) {
       onEvent({ type: "error", message: "Models are available in the desktop app.", kind: "other" });
       return Promise.resolve();

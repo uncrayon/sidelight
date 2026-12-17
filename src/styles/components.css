@@ -1,4 +1,4 @@
-/* Smart Reader components, from the design system's components/bundle.css. Values come from tokens.css; class prefix sr-. */
+/* Sidelight components, from the design system's components/bundle.css. Values come from tokens.css; class prefix sr-. */
 
 .sr-icon { width: var(--icon-size); height: var(--icon-size); flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .sr-dim { color: var(--fg-dim); }

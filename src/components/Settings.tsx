@@ -4,6 +4,7 @@ import { ai, errorText, type Overview, type Provider } from "../lib/ai";
 import type { Platform } from "../lib/platform";
 import { openExternal } from "./Answer";
 import { WindowControls } from "./WindowControls";
+import { appVersion, canUpdate, findUpdate, type Update } from "../lib/updates";
 
 interface Props {
   platform: Platform;
@@ -11,6 +12,7 @@ interface Props {
   /** Re-reads every provider's state; resolves when done. */
   onChanged: () => Promise<void>;
   onBack: () => void;
+  onUpdate: (update: Update) => void;
 }
 
 const CLI = {
@@ -34,7 +36,7 @@ const API_NOTES: Record<string, string> = {
   deepseek: "DeepSeek models through their own API.",
 };
 
-export function SettingsView({ platform, overview, onChanged, onBack }: Props) {
+export function SettingsView({ platform, overview, onChanged, onBack, onUpdate }: Props) {
   const [checking, setChecking] = useState(false);
   const recheck = async () => {
     setChecking(true);
@@ -74,7 +76,7 @@ export function SettingsView({ platform, overview, onChanged, onBack }: Props) {
         <main className="settings-page">
           <h1>Models</h1>
           <p className="sr-dim">
-            Choose how Smart Reader reaches a model. Subscriptions run through the provider's own app on this computer, at no
+            Choose how Sidelight reaches a model. Subscriptions run through the provider's own app on this computer, at no
             extra cost. API keys are billed by the provider, and some have free tiers.
           </p>
 
@@ -153,6 +155,11 @@ export function SettingsView({ platform, overview, onChanged, onBack }: Props) {
               </ul>
             </>
           )}
+
+          <span className="sr-group-label">About</span>
+          <ul className="sr-list">
+            <AboutRow onUpdate={onUpdate} />
+          </ul>
         </main>
       </div>
     </>
@@ -468,6 +475,48 @@ function AddProvider({ onChanged }: { onChanged: () => Promise<void> }) {
           Add provider
         </button>
       </span>
+    </li>
+  );
+}
+
+function AboutRow({ onUpdate }: { onUpdate: (update: Update) => void }) {
+  const [version, setVersion] = useState("");
+  const [state, setState] = useState<"idle" | "checking" | "latest" | "found" | "failed">("idle");
+  useEffect(() => {
+    appVersion().then(setVersion, () => {});
+  }, []);
+
+  const checkNow = async () => {
+    setState("checking");
+    try {
+      const update = await findUpdate();
+      if (update) onUpdate(update);
+      setState(update ? "found" : "latest");
+    } catch {
+      setState("failed");
+    }
+  };
+
+  const note = {
+    idle: "Checks for a new version each time it starts.",
+    checking: "Checking…",
+    latest: "You have the latest version.",
+    found: "A new version is ready. Restart from the notice below.",
+    failed: "Couldn't reach the update server. Check your connection.",
+  }[state];
+
+  return (
+    <li className="sr-row">
+      <span className="sr-row-text">
+        <span>Sidelight {version}</span>
+        <span className="sr-row-subtitle">{canUpdate() ? note : "Updates are checked only in the installed app."}</span>
+      </span>
+      {canUpdate() && (
+        <button className="sr-btn" onClick={checkNow} disabled={state === "checking"}>
+          <RefreshCw className={state === "checking" ? "spin" : undefined} />
+          Check for updates
+        </button>
+      )}
     </li>
   );
 }

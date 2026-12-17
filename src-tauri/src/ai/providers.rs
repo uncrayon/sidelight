@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-pub const KEYCHAIN_SERVICE: &str = "dev.smartreader.app";
+pub const KEYCHAIN_SERVICE: &str = "io.github.uncrayon.sidelight";
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

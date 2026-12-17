@@ -5,6 +5,8 @@ import { inTauri } from "./platform";
 export interface PickedFile {
   name: string;
   data: Uint8Array;
+  /** Where it is on disk; a plain browser doesn't say. */
+  path?: string;
 }
 
 export function baseName(path: string): string {
@@ -14,7 +16,7 @@ export function baseName(path: string): string {
 /** Reads a PDF from disk through the Rust side, which checks that it is a PDF. */
 export async function readPdfPath(path: string): Promise<PickedFile> {
   const buffer = await invoke<ArrayBuffer>("read_pdf", { path });
-  return { name: baseName(path), data: new Uint8Array(buffer) };
+  return { name: baseName(path), data: new Uint8Array(buffer), path };
 }
 
 /** Shows the system's open dialog (or a file input outside Tauri). Resolves null if cancelled. */

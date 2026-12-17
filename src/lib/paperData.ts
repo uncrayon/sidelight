@@ -1,0 +1,148 @@
+import { DocStore, deleteDoc, newId } from "./docs";
+
+/** A passage of the paper, as quoted in the chat. */
+export interface Quote {
+  text: string;
+  /** Page index, from 0. */
+  page: number;
+}
+
+export type HighlightColor = "yellow" | "green" | "blue" | "red" | "purple";
+export const COLORS: HighlightColor[] = ["yellow", "green", "blue", "red", "purple"];
+
+/** A box on a page: `p` is the page index; the rest are fractions of the page's size. */
+export interface Rect {
+  p: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface Highlight {
+  id: string;
+  page: number;
+  color: HighlightColor;
+  text: string;
+  rects: Rect[];
+  /** The reader's own note on it; empty for a plain highlight. */
+  note: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** A chat answer kept in Notes, with the question it answered. */
+export interface SavedAnswer {
+  /** The chat message's id. */
+  id: string;
+  question: string;
+  quote: Quote | null;
+  answer: string;
+  model: string;
+  createdAt: number;
+}
+
+/** A chat message as saved: what's shown, without the state of an answer being written. */
+export interface StoredMsg {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  prompt?: string;
+  quote?: Quote | null;
+  label?: string;
+  stopped?: boolean;
+  error?: { message: string; kind: "signIn" | "key" | "other" };
+}
+
+export interface PastChat {
+  id: string;
+  title: string;
+  updatedAt: number;
+  messages: StoredMsg[];
+}
+
+export interface PaperDoc {
+  version: 1;
+  highlights: Highlight[];
+  answers: SavedAnswer[];
+  chatId: string;
+  chat: StoredMsg[];
+  pastChats: PastChat[];
+}
+
+const MAX_PAST_CHATS = 30;
+
+const empty = (): PaperDoc => ({ version: 1, highlights: [], answers: [], chatId: newId(), chat: [], pastChats: [] });
+
+function fix(raw: unknown): PaperDoc {
+  const r = (raw ?? {}) as Partial<PaperDoc>;
+  const list = <T>(v: T[] | undefined) => (Array.isArray(v) ? v : []);
+  return {
+    version: 1,
+    highlights: list(r.highlights).filter((h) => h && Array.isArray(h.rects)),
+    answers: list(r.answers),
+    chatId: typeof r.chatId === "string" ? r.chatId : newId(),
+    chat: list(r.chat),
+    pastChats: list(r.pastChats),
+  };
+}
+
+const stores = new Map<string, DocStore<PaperDoc>>();
+
+/** The notes, highlights and chats of one paper. */
+export function paperDoc(id: string): DocStore<PaperDoc> {
+  let s = stores.get(id);
+  if (!s) {
+    s = new DocStore(`paper-${id}`, empty, fix);
+    stores.set(id, s);
+  }
+  return s;
+}
+
+export function forgetPaperDoc(id: string) {
+  stores.get(id)?.dispose();
+  stores.delete(id);
+  return deleteDoc(`paper-${id}`);
+}
+
+/** Notes of papers that aren't open, for exports. */
+export async function loadPaperDoc(id: string): Promise<PaperDoc> {
+  const s = paperDoc(id);
+  await s.loaded;
+  return s.get().value;
+}
+
+const chatTitle = (msgs: StoredMsg[]) => {
+  const first = msgs.find((m) => m.role === "user")?.content.trim() ?? "Chat";
+  return first.length > 80 ? `${first.slice(0, 77)}…` : first;
+};
+
+/** Puts the current chat in the history and starts an empty one. */
+export function startNewChat(d: PaperDoc): PaperDoc {
+  if (!d.chat.length) return d;
+  const past: PastChat = { id: d.chatId, title: chatTitle(d.chat), updatedAt: Date.now(), messages: d.chat };
+  return { ...d, chatId: newId(), chat: [], pastChats: [past, ...d.pastChats].slice(0, MAX_PAST_CHATS) };
+}
+
+/** Brings back a chat from the history; the current one takes its place there. */
+export function resumeChat(d: PaperDoc, id: string): PaperDoc {
+  const pick = d.pastChats.find((c) => c.id === id);
+  if (!pick) return d;
+  const rest = d.pastChats.filter((c) => c.id !== id);
+  const current: PastChat[] = d.chat.length ? [{ id: d.chatId, title: chatTitle(d.chat), updatedAt: Date.now(), messages: d.chat }] : [];
+  return { ...d, chatId: pick.id, chat: pick.messages, pastChats: [...current, ...rest].slice(0, MAX_PAST_CHATS) };
+}
+
+/** Notes in reading order: by page, then down the page. */
+export function byPosition<T extends { page: number | null; rects?: Rect[] }>(a: T, b: T) {
+  const pa = a.page ?? Infinity;
+  const pb = b.page ?? Infinity;
+  if (pa !== pb) return pa - pb;
+  return (a.rects?.[0]?.y ?? 0) - (b.rects?.[0]?.y ?? 0);
+}
+
+/** The first page an answer cites, as an index. */
+export function firstCitedPage(text: string): number | null {
+  const m = text.match(/\[pp?\.?\s*(\d+)/);
+  return m ? Number(m[1]) - 1 : null;
+}

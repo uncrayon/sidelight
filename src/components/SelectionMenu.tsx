@@ -1,73 +1,180 @@
-import { useEffect, useState } from "react";
-import { Check, Copy, MessageSquare } from "lucide-react";
-import type { Quote } from "./ChatPanel";
+import { useEffect, useRef, useState } from "react";
+import { Check, Copy, Layers, MessageSquare, StickyNote, Trash2 } from "lucide-react";
+import { rangeRects } from "../lib/geometry";
+import { COLORS, type Highlight, type HighlightColor, type Quote, type Rect } from "../lib/paperData";
 
-interface Shown extends Quote {
-  x: number;
-  y: number;
-}
+type Shown =
+  | { kind: "selection"; text: string; page: number; rects: Rect[]; x: number; y: number }
+  | { kind: "highlight"; h: Highlight; x: number; y: number };
 
 const tidy = (s: string) => s.replace(/-\n(?=\p{Ll})/gu, "").replace(/\s+/g, " ").trim();
 
-/** A small toolbar over text selected in the paper. */
-export function SelectionMenu({ viewer, onAsk }: { viewer: HTMLElement | null; onAsk: (q: Quote) => void }) {
+const COLOR_NAMES: Record<HighlightColor, string> = { yellow: "Yellow", green: "Green", blue: "Blue", red: "Red", purple: "Purple" };
+
+interface Props {
+  viewer: HTMLElement | null;
+  highlights: Highlight[];
+  onHighlight: (color: HighlightColor, sel: { text: string; page: number; rects: Rect[] }, withNote: boolean) => void;
+  onAsk: (q: Quote) => void;
+  onCards: (q: Quote, note: string) => void;
+  onRecolor: (id: string, color: HighlightColor) => void;
+  onNote: (id: string) => void;
+  onDelete: (id: string) => void;
+}
+
+/**
+ * The small toolbar over the paper: over selected text it highlights, notes, asks or copies;
+ * over a highlight (or its note pin) it changes, notes or removes it.
+ */
+export function SelectionMenu({ viewer, highlights, onHighlight, onAsk, onCards, onRecolor, onNote, onDelete }: Props) {
   const [shown, setShown] = useState<Shown | null>(null);
   const [copied, setCopied] = useState(false);
+  const menu = useRef<HTMLSpanElement>(null);
+  const hl = useRef(highlights);
+  hl.current = highlights;
+
+  // A highlight that changed (recoloured) shows its new state; one deleted closes the menu.
+  useEffect(() => {
+    setShown((s) => {
+      if (s?.kind !== "highlight") return s;
+      const h = highlights.find((x) => x.id === s.h.id);
+      return h ? { ...s, h } : null;
+    });
+  }, [highlights]);
 
   useEffect(() => {
     if (!viewer) return;
-    const read = () => {
+    const box = () => viewer.getBoundingClientRect();
+    const at = (x: number, y: number) => {
+      const b = box();
+      return { x: Math.min(Math.max(x, b.left + 140), b.right - 140), y: Math.max(y, b.top + 44) };
+    };
+
+    const readSelection = () => {
       const sel = getSelection();
-      if (!sel || sel.isCollapsed || !sel.rangeCount) return setShown(null);
+      if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
       const range = sel.getRangeAt(0);
       const start = (range.startContainer.parentElement ?? null)?.closest<HTMLElement>(".pdf-page");
-      if (!start || !viewer.contains(start)) return setShown(null);
+      if (!start || !viewer.contains(start)) return false;
       const text = tidy(sel.toString());
-      if (text.length < 2) return setShown(null);
-      const rect = range.getBoundingClientRect();
-      const box = viewer.getBoundingClientRect();
+      if (text.length < 2) return false;
+      const rects = rangeRects(range, viewer);
+      const r = range.getBoundingClientRect();
       setCopied(false);
-      setShown({
-        text,
-        page: Number(start.dataset.page) - 1,
-        x: Math.min(Math.max(rect.left + rect.width / 2, box.left + 80), box.right - 80),
-        y: Math.max(rect.top, box.top + 44),
-      });
+      setShown({ kind: "selection", text, page: Number(start.dataset.page) - 1, rects, ...at(r.left + r.width / 2, r.top) });
+      return true;
     };
-    const up = () => setTimeout(read, 0);
+
+    const highlightAt = (target: HTMLElement, clientX: number, clientY: number) => {
+      const pin = target.closest<HTMLElement>(".page-pin");
+      const page = target.closest<HTMLElement>(".pdf-page");
+      if (!page) return null;
+      const b = page.getBoundingClientRect();
+      const index = Number(page.dataset.page) - 1;
+      if (pin) {
+        const h = hl.current.find((x) => x.id === pin.dataset.highlight);
+        const pr = pin.getBoundingClientRect();
+        return h ? { h, x: pr.left + pr.width / 2, y: pr.top } : null;
+      }
+      const px = (clientX - b.left) / b.width;
+      const py = (clientY - b.top) / b.height;
+      // Lines of small print are only a few pixels tall: allow a little slack.
+      const sx = 3 / b.width;
+      const sy = 3 / b.height;
+      for (let i = hl.current.length - 1; i >= 0; i--) {
+        const h = hl.current[i];
+        const r = h.rects.find((r) => r.p === index && px >= r.x - sx && px <= r.x + r.w + sx && py >= r.y - sy && py <= r.y + r.h + sy);
+        if (r) return { h, x: clientX, y: b.top + r.y * b.height };
+      }
+      return null;
+    };
+
+    const up = (e: PointerEvent) => {
+      const target = e.target as HTMLElement;
+      if (target.closest(".page-link")) return;
+      setTimeout(() => {
+        if (readSelection()) return;
+        const found = highlightAt(target, e.clientX, e.clientY);
+        setShown(found ? { kind: "highlight", ...found, ...at(found.x, found.y) } : null);
+        setCopied(false);
+      }, 0);
+    };
     const hide = () => setShown(null);
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") hide();
-      else if (e.shiftKey) setTimeout(read, 0); // keyboard selection
+      else if (e.shiftKey) setTimeout(() => readSelection() || setShown((s) => (s?.kind === "selection" ? null : s)), 0);
     };
+    const down = (e: PointerEvent) => {
+      if (!menu.current?.contains(e.target as Node)) setShown((s) => (s?.kind === "highlight" ? null : s));
+    };
+    const collapse = () => getSelection()?.isCollapsed && setShown((s) => (s?.kind === "selection" ? null : s));
     viewer.addEventListener("pointerup", up);
     viewer.addEventListener("scroll", hide, { passive: true });
     window.addEventListener("keyup", key);
-    const collapse = () => getSelection()?.isCollapsed && hide();
+    window.addEventListener("pointerdown", down, true);
     document.addEventListener("selectionchange", collapse);
     return () => {
       viewer.removeEventListener("pointerup", up);
       viewer.removeEventListener("scroll", hide);
       window.removeEventListener("keyup", key);
+      window.removeEventListener("pointerdown", down, true);
       document.removeEventListener("selectionchange", collapse);
     };
   }, [viewer]);
 
   if (!shown) return null;
+
+  const done = () => {
+    getSelection()?.removeAllRanges();
+    setShown(null);
+  };
+  const copy = (text: string) => navigator.clipboard.writeText(text).then(() => setCopied(true));
+  const current = shown.kind === "highlight" ? shown.h.color : null;
+  const quote: Quote = shown.kind === "highlight" ? { text: shown.h.text, page: shown.h.page } : { text: shown.text, page: shown.page };
+
   return (
     <span
+      ref={menu}
       className="sr-popover selection-menu"
       role="toolbar"
-      aria-label="Selected text"
+      aria-label={shown.kind === "highlight" ? "Highlight" : "Selected text"}
       style={{ left: shown.x, top: shown.y }}
       onPointerDown={(e) => e.preventDefault()} // keep the selection
     >
+      {COLORS.map((c) => (
+        <button
+          key={c}
+          className={`sr-swatch sr-hl-${c}`}
+          aria-label={shown.kind === "highlight" ? `Make it ${COLOR_NAMES[c].toLowerCase()}` : `Highlight in ${COLOR_NAMES[c].toLowerCase()}`}
+          title={COLOR_NAMES[c]}
+          aria-pressed={current === c}
+          onClick={() => {
+            if (shown.kind === "highlight") onRecolor(shown.h.id, c);
+            else {
+              onHighlight(c, shown, false);
+              done();
+            }
+          }}
+        />
+      ))}
+      <span className="sr-popover-sep" />
+      <button
+        className="sr-btn sr-btn-flat"
+        title={shown.kind === "highlight" ? (shown.h.note.trim() ? "Edit the note" : "Add a note") : "Highlight and add a note"}
+        onClick={() => {
+          if (shown.kind === "highlight") onNote(shown.h.id);
+          else onHighlight(current ?? "yellow", shown, true);
+          done();
+        }}
+      >
+        <StickyNote />
+        Note
+      </button>
       <button
         className="sr-btn sr-btn-flat"
         onClick={() => {
-          onAsk({ text: shown.text, page: shown.page });
-          getSelection()?.removeAllRanges();
-          setShown(null);
+          onAsk(quote);
+          done();
         }}
       >
         <MessageSquare />
@@ -75,12 +182,32 @@ export function SelectionMenu({ viewer, onAsk }: { viewer: HTMLElement | null; o
       </button>
       <span className="sr-popover-sep" />
       <button
-        className="sr-btn sr-btn-flat"
-        onClick={() => navigator.clipboard.writeText(shown.text).then(() => setCopied(true))}
+        className="sr-btn sr-btn-flat sr-btn-icon"
+        aria-label="Make flashcards"
+        title="Make flashcards"
+        onClick={() => {
+          onCards(quote, shown.kind === "highlight" ? shown.h.note : "");
+          done();
+        }}
       >
-        {copied ? <Check /> : <Copy />}
-        {copied ? "Copied" : "Copy"}
+        <Layers />
       </button>
+      <button className="sr-btn sr-btn-flat sr-btn-icon" aria-label={copied ? "Copied" : "Copy"} title={copied ? "Copied" : "Copy"} onClick={() => copy(quote.text)}>
+        {copied ? <Check /> : <Copy />}
+      </button>
+      {shown.kind === "highlight" && (
+        <button
+          className="sr-btn sr-btn-flat sr-btn-icon"
+          aria-label="Remove highlight"
+          title="Remove highlight"
+          onClick={() => {
+            onDelete(shown.h.id);
+            setShown(null);
+          }}
+        >
+          <Trash2 />
+        </button>
+      )}
     </span>
   );
 }

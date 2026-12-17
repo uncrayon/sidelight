@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    smart_reader_lib::run()
+    sidelight_lib::run()
 }

@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { GraduationCap, Highlighter, LayoutGrid, List } from "lucide-react";
 import { pageLabel, type LoadedPaper, type OutlineEntry } from "../lib/pdf";
 import { PageCanvas } from "./PageCanvas";
 
-export type SidebarView = "pages" | "outline" | "notes" | "guide";
+export type SidebarView = "pages" | "outline" | "notes" | "cards";
 
 interface Props {
   paper: LoadedPaper;
@@ -12,36 +12,24 @@ interface Props {
   view: SidebarView;
   onView: (v: SidebarView) => void;
   onJump: (index: number) => void;
+  notes: ReactNode;
+  cards: ReactNode;
 }
 
 const VIEWS: { id: SidebarView; label: string; key: string; Icon: typeof List }[] = [
   { id: "pages", label: "Pages", key: "Ctrl+1", Icon: LayoutGrid },
   { id: "outline", label: "Outline", key: "Ctrl+2", Icon: List },
   { id: "notes", label: "Notes", key: "Ctrl+3", Icon: Highlighter },
-  { id: "guide", label: "Study guide", key: "Ctrl+4", Icon: GraduationCap },
+  { id: "cards", label: "Flashcards", key: "Ctrl+4", Icon: GraduationCap },
 ];
 
-export function Sidebar({ paper, outline, current, view, onView, onJump }: Props) {
+export function Sidebar({ paper, outline, current, view, onView, onJump, notes, cards }: Props) {
   return (
-    <nav className="sr-sidebar" aria-label="Sidebar">
+    <nav className="sr-sidebar" aria-label="Sidebar" data-view={view}>
       {view === "pages" && <Thumbnails paper={paper} current={current} onJump={onJump} />}
       {view === "outline" && <Outline outline={outline} current={current} onJump={onJump} />}
-      {view === "notes" && (
-        <div className="sr-sidebar-scroll">
-          <div className="sidebar-empty">
-            <strong>No notes yet</strong>
-            Highlights and notes come in the next build.
-          </div>
-        </div>
-      )}
-      {view === "guide" && (
-        <div className="sr-sidebar-scroll">
-          <div className="sidebar-empty">
-            <strong>Study guide</strong>
-            Made from the paper once a model is connected.
-          </div>
-        </div>
-      )}
+      {view === "notes" && notes}
+      {view === "cards" && cards}
       <div className="sr-toggles" role="group" aria-label="Sidebar view">
         {VIEWS.map(({ id, label, key, Icon }) => (
           <button

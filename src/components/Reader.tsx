@@ -1,0 +1,525 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, ChevronDown, ChevronUp, ExternalLink, FileText, Globe, LoaderCircle, Search, X } from "lucide-react";
+import { pickProvider, type Overview } from "../lib/ai";
+import { ask, cardsStore, deleteCard } from "../lib/cards";
+import { newId, useDoc } from "../lib/docs";
+import { ankiText, fileStem, paperMarkdown, saveExport } from "../lib/exporting";
+import { searchPaper, textAt, textUnder, type Hit } from "../lib/geometry";
+import { findPaper, looksLikeLink, recordPage } from "../lib/library";
+import { resolveDest, type PageLink, type Target } from "../lib/links";
+import { paperDoc, resumeChat, startNewChat, type Highlight, type HighlightColor, type Quote, type Rect, type SavedAnswer } from "../lib/paperData";
+import { pageLabel, type LoadedPaper, type OutlineEntry } from "../lib/pdf";
+import { hostOf, openExternal } from "./Answer";
+import { CardEditor, type EditorRequest } from "./CardEditor";
+import { CardsView } from "./CardsView";
+import { ChatPanel } from "./ChatPanel";
+import { NotesView } from "./NotesView";
+import { SelectionMenu } from "./SelectionMenu";
+import { Sidebar, type SidebarView } from "./Sidebar";
+import { Viewer, type Jump, type LinkHandlers, type Zoom } from "./Viewer";
+
+export interface TabView {
+  current: number;
+  zoom: Zoom;
+  scale: number;
+  jump: Jump | null;
+}
+
+export interface Tab {
+  id: string;
+  paper: LoadedPaper;
+  outline: OutlineEntry[] | null;
+  view: TabView;
+}
+
+interface Props {
+  tab: Tab;
+  active: boolean;
+  onView: (id: string, patch: Partial<TabView>) => void;
+  onZoomStep: (direction: 1 | -1) => void;
+  sidebarOpen: boolean;
+  sidebarView: SidebarView;
+  onSidebarView: (v: SidebarView) => void;
+  chatOpen: boolean;
+  onChatOpen: () => void;
+  overview: Overview | null;
+  onRecheck: () => void;
+  onOpenSettings: () => void;
+  onReview: (paperId: string) => void;
+  onOpenLink: (input: string) => void;
+  onNotice: (text: string) => void;
+}
+
+interface Preview {
+  left: number;
+  top: number;
+  below: boolean;
+  link: PageLink;
+  loading: boolean;
+  text?: string;
+  target?: Target | null;
+}
+
+const EMPTY_HITS: Hit[] = [];
+
+/** One open paper: its sidebar, the pages, the chat, and everything kept about it. */
+export function Reader(p: Props) {
+  const { tab, active, onView } = p;
+  const store = useMemo(() => paperDoc(tab.id), [tab.id]);
+  const { ready, value: doc } = useDoc(store);
+  const { value: cardsDoc } = useDoc(cardsStore);
+  const cards = useMemo(() => cardsDoc.cards.filter((c) => c.paperId === tab.id), [cardsDoc, tab.id]);
+
+  const [quote, setQuote] = useState<Quote | null>(null);
+  const [viewerEl, setViewerEl] = useState<HTMLDivElement | null>(null);
+  const [editingNote, setEditingNote] = useState<string | null>(null);
+  const [editor, setEditor] = useState<EditorRequest | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [back, setBack] = useState<{ top: number; scale: number; page: number } | null>(null);
+
+  const currentRef = useRef(tab.view.current);
+  currentRef.current = tab.view.current;
+
+  const jumpTo = useCallback((index: number, y?: number | null) => onView(tab.id, { jump: { index, y, nonce: Math.random() } }), [onView, tab.id]);
+  const onScale = useCallback((scale: number) => onView(tab.id, { scale }), [onView, tab.id]);
+  const onPageChange = useCallback((current: number) => onView(tab.id, { current }), [onView, tab.id]);
+
+  // Remember the page, to open the paper there next time.
+  useEffect(() => {
+    recordPage(tab.id, tab.view.current);
+  }, [tab.id, tab.view.current]);
+
+  // --- Highlights and notes
+
+  const addHighlight = useCallback(
+    (color: HighlightColor, sel: { text: string; page: number; rects: Rect[] }, withNote: boolean) => {
+      if (!sel.rects.length) return;
+      const now = Date.now();
+      const h: Highlight = { id: newId(), page: sel.rects[0].p, color, text: sel.text, rects: sel.rects, note: "", createdAt: now, updatedAt: now };
+      store.update((d) => ({ ...d, highlights: [...d.highlights, h] }));
+      if (withNote) {
+        setEditingNote(h.id);
+        p.onSidebarView("notes");
+      }
+    },
+    [store, p],
+  );
+
+  const changeHighlight = useCallback(
+    (id: string, patch: Partial<Highlight>) =>
+      store.update((d) => ({ ...d, highlights: d.highlights.map((h) => (h.id === id ? { ...h, ...patch, updatedAt: Date.now() } : h)) })),
+    [store],
+  );
+  const deleteHighlight = useCallback((id: string) => store.update((d) => ({ ...d, highlights: d.highlights.filter((h) => h.id !== id) })), [store]);
+
+  const askAbout = useCallback(
+    (q: Quote) => {
+      setQuote(q);
+      p.onChatOpen();
+    },
+    [p],
+  );
+
+  // --- Chat
+
+  const savedIds = useMemo(() => new Set(doc.answers.map((a) => a.id)), [doc.answers]);
+  const toggleSave = useCallback(
+    (a: SavedAnswer) =>
+      store.update((d) => (d.answers.some((x) => x.id === a.id) ? { ...d, answers: d.answers.filter((x) => x.id !== a.id) } : { ...d, answers: [...d.answers, a] })),
+    [store],
+  );
+  const persistChat = useCallback((chat: typeof doc.chat) => store.update((d) => ({ ...d, chat })), [store]);
+  const newChat = useCallback(() => store.update(startNewChat), [store]);
+  const resume = useCallback((id: string) => store.update((d) => resumeChat(d, id)), [store]);
+
+  // --- Flashcards
+
+  const cardsFromAnswer = useCallback(
+    (question: string, q: Quote | null, answer: string) =>
+      setEditor({ kind: "write", title: "Cards from this answer", instruction: ask.fromAnswer(question, q, answer), focus: q?.page ?? currentRef.current }),
+    [],
+  );
+  const cardsFromPassage = useCallback(
+    (q: Quote, note: string) =>
+      setEditor({ kind: "write", title: `Cards from page ${q.page + 1}`, instruction: ask.fromPassage(q.text, q.page, note), focus: q.page }),
+    [],
+  );
+
+  const exportNotes = async () => {
+    const entry = findPaper(tab.id);
+    const title = entry?.title || tab.paper.title || tab.paper.fileName;
+    const md = paperMarkdown(entry ?? { title, fileName: tab.paper.fileName, source: { kind: "file", path: "" } }, doc, cards);
+    const where = await saveExport(`${fileStem(title)}.md`, md, "markdown").catch((e) => (p.onNotice(String(e)), null));
+    if (where) p.onNotice("Notes exported.");
+  };
+  const exportCards = async () => {
+    const title = findPaper(tab.id)?.title || tab.paper.title || tab.paper.fileName;
+    const where = await saveExport(`${fileStem(title)} cards.txt`, ankiText(cards, () => title), "anki").catch((e) => (p.onNotice(String(e)), null));
+    if (where) p.onNotice("Cards exported. In Anki, choose File › Import.");
+  };
+
+  // --- Search
+
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState<Hit[]>(EMPTY_HITS);
+  const [hitIndex, setHitIndex] = useState(-1);
+  const [searchDone, setSearchDone] = useState(true);
+  const searchInput = useRef<HTMLInputElement>(null);
+
+  const showHit = useCallback(
+    (list: Hit[], i: number) => {
+      const h = list[i];
+      if (!h) return;
+      setHitIndex(i);
+      jumpTo(h.page, h.boxes[0]?.y ?? null);
+    },
+    [jumpTo],
+  );
+
+  useEffect(() => {
+    if (!searchOpen || !query.trim()) {
+      setHits(EMPTY_HITS);
+      setHitIndex(-1);
+      setSearchDone(true);
+      return;
+    }
+    let cancelled = false;
+    let first = true;
+    setSearchDone(false);
+    const t = setTimeout(() => {
+      searchPaper(
+        tab.paper.doc,
+        query,
+        (found, done) => {
+          if (cancelled) return;
+          setHits(found);
+          setSearchDone(done);
+          // Go to the first match from the page being read, as soon as it's found.
+          if (first && found.length) {
+            const i = found.findIndex((h) => h.page >= currentRef.current);
+            if (i >= 0 || done) {
+              first = false;
+              showHit(found, Math.max(0, i));
+            }
+          }
+          if (done && !found.length) setHitIndex(-1);
+        },
+        () => cancelled,
+      ).catch(() => !cancelled && setSearchDone(true));
+    }, 180);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [searchOpen, query, tab.paper.doc, showHit]);
+
+  const step = (d: 1 | -1) => hits.length && showHit(hits, (hitIndex + d + hits.length) % hits.length);
+
+  const closeSearch = () => {
+    setSearchOpen(false);
+    viewerEl?.focus({ preventScroll: true });
+  };
+
+  // --- Links in the paper: previews on hover, and a way back after following one
+
+  const previewTimer = useRef<number>(0);
+  const hideTimer = useRef<number>(0);
+  const hoverToken = useRef(0);
+
+  const links = useMemo<LinkHandlers>(() => {
+    const keep = () => clearTimeout(hideTimer.current);
+    return {
+      enter(link, page, el) {
+        keep();
+        clearTimeout(previewTimer.current);
+        const token = ++hoverToken.current;
+        previewTimer.current = window.setTimeout(async () => {
+          const r = el.getBoundingClientRect();
+          const below = r.bottom + 220 < window.innerHeight;
+          const base = { left: Math.min(Math.max(r.left, 12), window.innerWidth - 432), top: below ? r.bottom + 6 : r.top - 6, below, link };
+          if (link.url) return setPreview({ ...base, loading: false });
+          setPreview({ ...base, loading: true });
+          const target = await resolveDest(tab.paper.doc, link.dest);
+          const label = target ? await textUnder(tab.paper.doc, page, link.box).catch(() => "") : "";
+          const text = target ? await textAt(tab.paper.doc, target.page, target.x, target.y, label).catch(() => "") : "";
+          if (token === hoverToken.current) setPreview({ ...base, loading: false, text, target });
+        }, 260);
+      },
+      leave() {
+        clearTimeout(previewTimer.current);
+        hoverToken.current++;
+        hideTimer.current = window.setTimeout(() => setPreview(null), 220);
+      },
+      async activate(link) {
+        clearTimeout(previewTimer.current);
+        setPreview(null);
+        if (link.url) return openExternal(link.url);
+        const target = await resolveDest(tab.paper.doc, link.dest);
+        if (!target || !viewerEl) return;
+        setBack({ top: viewerEl.scrollTop, scale: tab.view.scale, page: currentRef.current });
+        jumpTo(target.page, target.y);
+      },
+    };
+  }, [tab.paper.doc, viewerEl, tab.view.scale, jumpTo]);
+
+  const goBack = useCallback(() => {
+    if (!back || !viewerEl) return;
+    if (Math.abs(back.scale - tab.view.scale) < 1e-6) viewerEl.scrollTop = back.top;
+    else jumpTo(back.page);
+    setBack(null);
+  }, [back, viewerEl, tab.view.scale, jumpTo]);
+
+  useEffect(() => {
+    if (!back) return;
+    const t = setTimeout(() => setBack(null), 30_000);
+    return () => clearTimeout(t);
+  }, [back]);
+
+  // --- Keys that belong to the paper in front
+
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        // Already open: select what's there, to type over it. Opening focuses the field itself.
+        if (searchInput.current) searchInput.current.select();
+        else setSearchOpen(true);
+      } else if (mod && e.key.toLowerCase() === "g") {
+        e.preventDefault();
+        step(e.shiftKey ? -1 : 1);
+      } else if (e.altKey && e.key === "ArrowLeft" && back) {
+        e.preventDefault();
+        goBack();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  // A paper in a hidden tab shows no previews or menus.
+  useEffect(() => {
+    if (!active) setPreview(null);
+  }, [active]);
+
+  const provider = pickProvider(p.overview, null);
+
+  return (
+    <div className="reader" data-active={active} aria-hidden={!active || undefined}>
+      {p.sidebarOpen && (
+        <Sidebar
+          paper={tab.paper}
+          outline={tab.outline}
+          current={tab.view.current}
+          view={p.sidebarView}
+          onView={p.onSidebarView}
+          onJump={jumpTo}
+          notes={
+            <NotesView
+              doc={doc}
+              editing={editingNote}
+              onEditing={setEditingNote}
+              onJump={jumpTo}
+              onNoteChange={(id, note) => changeHighlight(id, { note })}
+              onDeleteHighlight={deleteHighlight}
+              onDeleteAnswer={(id) => store.update((d) => ({ ...d, answers: d.answers.filter((a) => a.id !== id) }))}
+              onAsk={askAbout}
+              onCardsFromHighlight={(h) => cardsFromPassage({ text: h.text, page: h.page }, h.note)}
+              onCardsFromAnswer={(a) => cardsFromAnswer(a.question, a.quote, a.answer)}
+              onExport={exportNotes}
+            />
+          }
+          cards={
+            <CardsView
+              cards={cards}
+              onReview={() => p.onReview(tab.id)}
+              onNew={() => setEditor({ kind: "edit", card: null, page: tab.view.current })}
+              onSuggest={() => setEditor({ kind: "write", title: "Cards from the whole paper", instruction: ask.fromPaper(), focus: 0 })}
+              onEdit={(card) => setEditor({ kind: "edit", card, page: card.page })}
+              onDelete={deleteCard}
+              onExport={exportCards}
+              onJump={jumpTo}
+            />
+          }
+        />
+      )}
+
+      <div className="reader-center">
+        {searchOpen && (
+          <div className="searchbar">
+            <span className="sr-entry search-entry">
+              <Search className="sr-icon" />
+              <input
+                ref={searchInput}
+                autoFocus
+                aria-label="Find in the paper"
+                placeholder="Find in the paper"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    step(e.shiftKey ? -1 : 1);
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    closeSearch();
+                  }
+                }}
+              />
+              <span className="sr-caption sr-dim search-count" aria-live="polite">
+                {!query.trim() ? "" : hits.length ? `${hitIndex + 1 || "–"} of ${hits.length}${searchDone ? "" : "+"}` : searchDone ? "No matches" : "Searching…"}
+              </span>
+            </span>
+            <button className="sr-btn sr-btn-flat sr-btn-icon" aria-label="Previous match" title="Previous (Shift+Enter)" disabled={!hits.length} onClick={() => step(-1)}>
+              <ChevronUp />
+            </button>
+            <button className="sr-btn sr-btn-flat sr-btn-icon" aria-label="Next match" title="Next (Enter)" disabled={!hits.length} onClick={() => step(1)}>
+              <ChevronDown />
+            </button>
+            <button className="sr-btn sr-btn-flat sr-btn-icon" aria-label="Close search" title="Close (Esc)" onClick={closeSearch}>
+              <X />
+            </button>
+          </div>
+        )}
+        <Viewer
+          paper={tab.paper}
+          zoom={tab.view.zoom}
+          jump={tab.view.jump}
+          onScale={onScale}
+          onPageChange={onPageChange}
+          onZoomStep={p.onZoomStep}
+          onViewerElement={setViewerEl}
+          highlights={doc.highlights}
+          hits={searchOpen ? hits : EMPTY_HITS}
+          currentHit={hitIndex}
+          links={links}
+        />
+        {back && (
+          <div className="back-osd">
+            <button className="sr-osd back-button" onClick={goBack} title="Back (Alt+←)">
+              <ArrowLeft className="sr-icon" />
+              Back to page {pageLabel(tab.paper, back.page)}
+            </button>
+            <button className="sr-osd-btn back-close" aria-label="Dismiss" onClick={() => setBack(null)}>
+              <X className="sr-icon" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {active && (
+        <SelectionMenu
+          viewer={viewerEl}
+          highlights={doc.highlights}
+          onHighlight={addHighlight}
+          onAsk={askAbout}
+          onCards={cardsFromPassage}
+          onRecolor={(id, color) => changeHighlight(id, { color })}
+          onNote={(id) => {
+            setEditingNote(id);
+            p.onSidebarView("notes");
+          }}
+          onDelete={deleteHighlight}
+        />
+      )}
+
+      {p.chatOpen &&
+        (ready ? (
+          <ChatPanel
+            key={doc.chatId}
+            paper={tab.paper}
+            current={tab.view.current}
+            overview={p.overview}
+            quote={quote}
+            onQuoteChange={setQuote}
+            onOpenSettings={p.onOpenSettings}
+            onRecheck={p.onRecheck}
+            onJump={jumpTo}
+            initial={doc.chat}
+            pastChats={doc.pastChats}
+            onPersist={persistChat}
+            onNewChat={newChat}
+            onResume={resume}
+            savedIds={savedIds}
+            onToggleSave={toggleSave}
+            onCards={cardsFromAnswer}
+          />
+        ) : (
+          <aside className="sr-chat" aria-label="Chat" />
+        ))}
+
+      {preview && active && (
+        <div
+          className="sr-popover link-preview"
+          style={{ left: preview.left, top: preview.top, transform: preview.below ? undefined : "translateY(-100%)" }}
+          onPointerEnter={() => clearTimeout(hideTimer.current)}
+          onPointerLeave={() => setPreview(null)}
+        >
+          {preview.link.url ? (
+            <>
+              <span className="link-preview-kind">
+                <Globe className="sr-icon" />
+                {hostOf(preview.link.url)}
+              </span>
+              <span className="link-preview-url">{preview.link.url}</span>
+              <span className="link-preview-actions">
+                {looksLikeLink(preview.link.url) && /arxiv\.org|doi\.org|\.pdf($|\?)/i.test(preview.link.url) && (
+                  <button
+                    className="sr-btn sr-btn-small"
+                    onClick={() => {
+                      setPreview(null);
+                      p.onOpenLink(preview.link.url!);
+                    }}
+                  >
+                    <FileText />
+                    Open in Sidelight
+                  </button>
+                )}
+                <button
+                  className="sr-btn sr-btn-flat sr-btn-small"
+                  onClick={() => {
+                    setPreview(null);
+                    openExternal(preview.link.url!);
+                  }}
+                >
+                  <ExternalLink />
+                  Open in browser
+                </button>
+              </span>
+            </>
+          ) : preview.loading ? (
+            <LoaderCircle className="sr-icon spin" />
+          ) : (
+            <>
+              <span className="link-preview-kind">
+                <FileText className="sr-icon" />
+                {preview.target ? `Page ${pageLabel(tab.paper, preview.target.page)}` : "In this paper"}
+              </span>
+              {preview.text ? <span className="link-preview-text">{preview.text}</span> : <span className="sr-dim">Click to go there.</span>}
+            </>
+          )}
+        </div>
+      )}
+
+      {editor && (
+        <CardEditor
+          request={editor}
+          paperId={tab.id}
+          paper={tab.paper}
+          provider={provider}
+          onOpenSettings={() => {
+            setEditor(null);
+            p.onOpenSettings();
+          }}
+          onClose={() => setEditor(null)}
+          onSaved={(n) => {
+            p.onNotice(n === 1 ? "Card saved." : `${n} cards saved.`);
+            p.onSidebarView("cards");
+          }}
+        />
+      )}
+    </div>
+  );
+}

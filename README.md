@@ -1,17 +1,40 @@
-# Smart Reader
+# Sidelight
 
 A desktop app for reading research papers with an AI beside you, in the style of Ubuntu's Document Viewer. Built with Tauri 2, React and pdf.js; runs on Ubuntu, macOS and Windows.
 
 ## What works now
 
-- Open a PDF (Ctrl+O, the button, or drop it on the window).
+- Open a PDF (Ctrl+O, the button, or drop it on the window), or paste an arXiv link or number, a DOI or a PDF's address on the start page. Sidelight downloads the paper: from arXiv, or a free copy it finds through the DOI (OpenAlex, the publisher's page, OpenReview). When there's no free copy, it offers the publisher's page instead.
+- A library on the start page (Ctrl+T): recent papers with covers and how far you've read, opened where you left off.
+- Several papers at once, in tabs (Ctrl+Tab or Ctrl+PageDown / Ctrl+PageUp to switch, Ctrl+W to close).
 - Continuous pages with selectable text, fit-to-width and zoom (Ctrl+= / Ctrl+− / Ctrl+0, or Ctrl+scroll).
-- Sidebar with page thumbnails and the PDF's outline (F9 shows or hides it; Ctrl+1 to Ctrl+4 switch views).
-- Chat panel (Ctrl+J): ask about the paper and get answers that cite its pages, with Markdown and LaTeX. Page citations jump to the page; web and paper sources open in your browser.
-- Select text in the paper and press **Ask** to ask about that passage.
+- Find in the paper (Ctrl+F; Enter and Shift+Enter, or Ctrl+G, step through the matches). Accents, case and line-end hyphens don't get in the way.
+- Hover a citation or a link to an equation or figure to see what it points to; click to go there, and **Back to page N** (Alt+←) to return. Links to arXiv or DOIs can open in Sidelight.
+- Select text to highlight it in five colours, add a note, ask about it, copy it or make flashcards from it. Click a highlight to change it.
+- Sidebar (F9) with page thumbnails, the outline, your notes and your flashcards (Ctrl+1 to Ctrl+4).
+- Chat panel (Ctrl+J): ask about the paper and get answers that cite its pages, with Markdown and LaTeX. Page citations jump to the page; web and paper sources open in your browser. Each paper keeps its chat and earlier chats.
+- Keep an answer in your notes, or turn it into flashcards. The model writes the cards; you check and edit them before they're saved.
+- Review flashcards with spaced repetition (Again, Hard, Good, Easy; Space and 1–4 on the keyboard), for one paper or all of them.
+- Export a paper's highlights, notes, saved answers and cards as Markdown, and cards as a file Anki imports (File › Import), with math kept.
 - Settings (Ctrl+, or the main menu) to connect models.
 - Light, dark or system style from the main menu (F10).
 - One header bar on every platform: GNOME-style window buttons on Linux, the system's traffic lights on macOS, caption buttons on Windows.
+
+### Where your work is kept
+
+Everything stays on your computer, as JSON files in Sidelight's data folder:
+
+- Linux: `~/.local/share/io.github.uncrayon.sidelight/`
+- macOS: `~/Library/Application Support/io.github.uncrayon.sidelight/`
+- Windows: `%APPDATA%\io.github.uncrayon.sidelight\`
+
+`library/` holds the list of papers (`library.json`), all flashcards (`cards.json`) and one file per paper with its highlights, notes, saved answers and chats. Papers are known by their content, so a PDF that is moved or renamed keeps its notes. `papers/` holds the PDFs Sidelight downloaded. Removing a paper from the library deletes its notes and cards, and the downloaded copy; a PDF you opened from your own folders is never touched.
+
+## Install
+
+Download the file for your system from the [latest release](https://github.com/uncrayon/smart-reader/releases/latest): a `.dmg` for macOS, the `-setup.exe` for Windows, or a `.deb`, `.rpm` or `.AppImage` for Linux. Sidelight checks for new versions when it starts and offers to restart into them.
+
+The Windows installer isn't signed yet, so Windows may say it protected your PC: choose **More info**, then **Run anyway**.
 
 ## Run it
 
@@ -32,7 +55,7 @@ VITE_BENCH=/dev-files/your.pdf npm run tauri dev
 
 ## Models
 
-Smart Reader adds no cost of its own. In Settings → Models, connect any of:
+Sidelight adds no cost of its own. In Settings → Models, connect any of:
 
 - **Claude** with your Claude plan, through [Claude Code](https://claude.com/product/claude-code) on this computer. Sign in once with `claude auth login`.
 - **Codex** with your ChatGPT plan, through the [Codex CLI](https://developers.openai.com/codex/cli). Sign in once with `codex login`.
@@ -50,13 +73,70 @@ VITE_ASK=/dev-files/your.pdf VITE_ASK_PROVIDER=codex npm run tauri dev
 
 ## Design
 
-The look comes from the Smart Reader design system. `design/tokens.json` is its token file; after changing it, run `npm run tokens` to regenerate `src/styles/tokens.css`. Component styles (`sr-` classes) live in `src/styles/components.css`.
+The look comes from the Sidelight design system. `design/tokens.json` is its token file; after changing it, run `npm run tokens` to regenerate `src/styles/tokens.css`. Component styles (`sr-` classes) live in `src/styles/components.css`.
+
+The logo is `design/logo.svg`. After changing it, regenerate the app icons and drop the mobile sets, which this app doesn't use:
+
+```bash
+npx tauri icon design/logo.svg && rm -rf src-tauri/icons/android src-tauri/icons/ios src-tauri/icons/64x64.png
+```
+
+## Releases
+
+`.github/workflows/release.yml` builds for Apple silicon and Intel Macs, Windows and Linux, signs and notarizes the Mac app, signs the update files, and puts it all in a draft release.
+
+### Once
+
+1. Make an update key. Choose a password when asked. The private key never leaves your computer and GitHub's secrets:
+
+   ```bash
+   npx tauri signer generate -w ~/.tauri/sidelight.key
+   ```
+
+   Put the contents of `~/.tauri/sidelight.key.pub` in `src-tauri/tauri.conf.json` under `plugins > updater > pubkey`. Keep a backup of the private key: without it, installed copies can't be updated.
+
+2. Add the secrets. Each `gh secret set` without a file asks for the value, so it never lands in your shell history:
+
+   ```bash
+   gh secret set TAURI_SIGNING_PRIVATE_KEY < ~/.tauri/sidelight.key
+   gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+   ```
+
+   For macOS, export your **Developer ID Application** certificate from Keychain Access as a `.p12` file with a password, then:
+
+   ```bash
+   base64 -i DeveloperID.p12 | gh secret set APPLE_CERTIFICATE
+   gh secret set APPLE_CERTIFICATE_PASSWORD
+   gh secret set APPLE_SIGNING_IDENTITY   # e.g. Developer ID Application: Your Name (TEAMID); see: security find-identity -v -p codesigning
+   gh secret set APPLE_ID                 # your Apple Account email
+   gh secret set APPLE_PASSWORD           # an app-specific password from account.apple.com
+   gh secret set APPLE_TEAM_ID
+   ```
+
+3. Installed apps download updates from this repository's releases, so the repository has to be public before the first release that people install.
+
+### Each release
+
+```bash
+npm version 0.2.0 --no-git-tag-version
+git commit -am "Sidelight 0.2.0"
+git tag v0.2.0
+git push origin main v0.2.0
+```
+
+The version lives in `package.json`; `tauri.conf.json` reads it from there. When the workflow finishes, open the draft release on GitHub, try the downloads, and publish it. Installed apps offer the update on their next start.
 
 ## Layout
 
 - `src-tauri/` — the Rust side: window setup, the `read_pdf` command, which only reads PDF files, and `src/ai/`, which runs the models (Claude and Codex command-line tools, OpenAI-compatible APIs), keeps settings and keys, and streams answers.
+- `src-tauri/src/library.rs` — saving documents, downloading papers from arXiv, DOIs and web addresses, and saving exports.
 - `src/lib/` — pdf.js loading, file opening, platform detection, the model commands (`ai.ts`) and the paper's text (`paperText.ts`).
-- `src/components/` — header bar, sidebar, viewer, chat panel, answers (`Answer.tsx`), the selection toolbar and settings.
+- `src/lib/docs.ts`, `library.ts`, `paperData.ts`, `cards.ts` — what's saved: the library, each paper's notes and chats, and flashcards with their schedule.
+- `src/lib/geometry.ts`, `links.ts` — where text sits on the page: highlights, search matches and what links point to.
+- `src/lib/exporting.ts` — Markdown and Anki exports.
+- `src/lib/updates.ts` — checking for, downloading and installing new versions.
+- `src/components/` — header bar, tabs, library, one `Reader` per open paper (sidebar, viewer, chat), notes, flashcards, review, answers (`Answer.tsx`), the selection toolbar, settings and the update notice.
+- `.github/workflows/release.yml` — release builds for every platform.
 
 ## License
 

@@ -29,8 +29,26 @@ export function mockCall(cmd: string): unknown {
   return null;
 }
 
-export async function mockAsk(onEvent: (e: ChatEvent) => void) {
+const CARDS = `[
+  {"front": "How many limit cycles does the Songling system have?", "back": "Exactly four, as Galias and Tucker prove with interval arithmetic.", "page": 2},
+  {"front": "What does the Songling system disprove?", "back": "The conjecture that a quadratic system has at most three limit cycles.", "page": 2},
+  {"front": "Which equation governs $\\dot x$ in the Songling system?", "back": "$\\dot x = \\lambda x - y - 10x^2 + (5+\\delta)xy + y^2$", "page": 3}
+]`;
+
+const stopped = new Set<string>();
+export function mockCancel(id: string) {
+  stopped.add(id);
+}
+
+export async function mockAsk(onEvent: (e: ChatEvent) => void, mode: "chat" | "cards" = "chat", id = "") {
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  if (mode === "cards") {
+    await wait(900);
+    if (stopped.has(id)) return;
+    onEvent({ type: "delta", text: CARDS });
+    onEvent({ type: "done" });
+    return;
+  }
   onEvent({ type: "status", text: "Searching the web: Songling limit cycles" });
   await wait(700);
   for (let i = 0; i < ANSWER.length; i += 24) {

@@ -1,5 +1,5 @@
 {
-  "name": "smart-reader",
+  "name": "sidelight",
   "private": true,
   "version": "0.1.0",
   "type": "module",
@@ -16,6 +16,8 @@
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-opener": "^2",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
     "katex": "^0.19.1",
     "lucide-react": "^1.93.0",
     "pdfjs-dist": "^6.5.438",

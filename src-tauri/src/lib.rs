@@ -1,4 +1,5 @@
 mod ai;
+mod library;
 
 use std::path::PathBuf;
 
@@ -29,11 +30,14 @@ async fn read_pdf(path: String) -> Result<tauri::ipc::Response, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let config = app.path().app_config_dir()?;
             app.manage(ai::AiState::new(config));
+            app.manage(library::Library::new(app.path().app_data_dir()?));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -49,7 +53,13 @@ pub fn run() {
             ai::ai_models,
             ai::ai_ask,
             ai::ai_cancel,
+            library::doc_read,
+            library::doc_write,
+            library::doc_delete,
+            library::paper_file_delete,
+            library::export_file,
+            library::fetch_paper,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Smart Reader");
+        .expect("error while running Sidelight");
 }

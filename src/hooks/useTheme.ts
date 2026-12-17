@@ -4,7 +4,7 @@ import { inTauri } from "../lib/platform";
 
 export type ThemePref = "system" | "light" | "dark";
 
-const KEY = "smart-reader.theme";
+const KEY = "sidelight.theme";
 
 /** Follows the system's light or dark style unless the person picks one in the main menu. */
 export function useTheme() {

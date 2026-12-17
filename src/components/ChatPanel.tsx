@@ -1,12 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowUp,
   BookOpen,
+  Bookmark,
+  BookmarkCheck,
   Check,
   ChevronDown,
   Copy,
   FileText,
   Globe,
+  History,
+  Layers,
   LoaderCircle,
   MessageSquare,
   Plus,
@@ -17,29 +21,17 @@ import {
   X,
 } from "lucide-react";
 import { ai, pickProvider, providerLabel, type ChatEvent, type ChatTurn, type Overview } from "../lib/ai";
+import type { PastChat, Quote, SavedAnswer, StoredMsg } from "../lib/paperData";
 import type { LoadedPaper } from "../lib/pdf";
 import { pageTexts, paperContext } from "../lib/paperText";
 import { Answer, hostOf, openExternal, sourcesOf } from "./Answer";
 
-export interface Quote {
-  text: string;
-  /** Page index, from 0. */
-  page: number;
-}
+export type { Quote };
 
-interface Msg {
-  id: string;
-  role: "user" | "assistant";
-  /** What the person typed, or the answer so far. */
-  content: string;
-  /** What the model was sent for this turn, with the quoted passage. */
-  prompt?: string;
-  quote?: Quote | null;
-  label?: string;
+/** A message on screen: a saved one, or an answer still being written. */
+interface Msg extends StoredMsg {
   status?: string;
   streaming?: boolean;
-  stopped?: boolean;
-  error?: { message: string; kind: "signIn" | "key" | "other" };
 }
 
 interface Props {
@@ -51,6 +43,15 @@ interface Props {
   onOpenSettings: () => void;
   onRecheck: () => void;
   onJump: (index: number) => void;
+  /** The chat as it was saved, shown when the panel opens. */
+  initial: StoredMsg[];
+  pastChats: PastChat[];
+  onPersist: (msgs: StoredMsg[]) => void;
+  onNewChat: () => void;
+  onResume: (id: string) => void;
+  savedIds: Set<string>;
+  onToggleSave: (a: SavedAnswer) => void;
+  onCards: (question: string, quote: Quote | null, answer: string) => void;
 }
 
 const SUGGESTIONS = [
@@ -61,6 +62,8 @@ const SUGGESTIONS = [
 
 let nextId = 0;
 const newId = () => `${Date.now().toString(36)}-${nextId++}`;
+
+const when = (t: number) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 
 function reduce(m: Msg, e: ChatEvent): Msg {
   switch (e.type) {
@@ -77,8 +80,26 @@ function reduce(m: Msg, e: ChatEvent): Msg {
   }
 }
 
-export function ChatPanel({ paper, current, overview, quote, onQuoteChange, onOpenSettings, onRecheck, onJump }: Props) {
-  const [msgs, setMsgs] = useState<Msg[]>([]);
+export function ChatPanel({
+  paper,
+  current,
+  overview,
+  quote,
+  onQuoteChange,
+  onOpenSettings,
+  onRecheck,
+  onJump,
+  initial,
+  pastChats,
+  onPersist,
+  onNewChat,
+  onResume,
+  savedIds,
+  onToggleSave,
+  onCards,
+}: Props) {
+  const [msgs, setMsgs] = useState<Msg[]>(initial);
+  const [history, setHistory] = useState(false);
   const [draft, setDraft] = useState("");
   const [providerId, setProviderId] = useState<string | null>(null);
   const [web, setWeb] = useState<boolean | null>(null);
@@ -91,6 +112,14 @@ export function ChatPanel({ paper, current, overview, quote, onQuoteChange, onOp
   const webAllowed = provider?.kind === "claude" || provider?.kind === "codex";
   const useWeb = webAllowed && (web ?? overview?.web ?? true);
   const busy = msgs.some((m) => m.streaming);
+
+  // Save the chat whenever it settles: not while an answer is still being written.
+  const persisted = useRef<Msg[]>(msgs);
+  useEffect(() => {
+    if (busy || msgs === persisted.current) return;
+    persisted.current = msgs;
+    onPersist(msgs.map(({ status: _status, streaming: _streaming, ...m }) => m));
+  }, [msgs, busy, onPersist]);
 
   // Stop a running answer when the paper closes.
   useEffect(
@@ -172,13 +201,44 @@ export function ChatPanel({ paper, current, overview, quote, onQuoteChange, onOp
 
   const newChat = () => {
     stop();
-    setMsgs([]);
+    onNewChat();
   };
 
   return (
     <aside className="sr-chat" aria-label="Chat">
       <div className="chat-head">
         <span>Ask about this paper</span>
+        <span className="chat-history-anchor">
+          <button
+            className="sr-btn sr-btn-flat sr-btn-icon"
+            aria-label="Earlier chats"
+            title="Earlier chats"
+            aria-haspopup="menu"
+            aria-expanded={history}
+            disabled={!pastChats.length || busy}
+            onClick={() => setHistory(!history)}
+          >
+            <History />
+          </button>
+          {history && (
+            <Popup className="menu chat-history" anchor=".chat-history-anchor" onDismiss={() => setHistory(false)}>
+              {pastChats.map((c) => (
+                <button
+                  key={c.id}
+                  className="menu-item chat-history-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setHistory(false);
+                    onResume(c.id);
+                  }}
+                >
+                  <span className="chat-history-title">{c.title}</span>
+                  <span className="sr-caption sr-dim">{when(c.updatedAt)}</span>
+                </button>
+              ))}
+            </Popup>
+          )}
+        </span>
         <button className="sr-btn sr-btn-flat sr-btn-icon" aria-label="New chat" title="New chat" onClick={newChat} disabled={!msgs.length}>
           <Plus />
         </button>
@@ -213,7 +273,7 @@ export function ChatPanel({ paper, current, overview, quote, onQuoteChange, onOp
             </div>
           </div>
         ) : (
-          msgs.map((m) =>
+          msgs.map((m, i) =>
             m.role === "user" ? (
               <div key={m.id} className="sr-msg-user">
                 {m.quote && (
@@ -228,6 +288,10 @@ export function ChatPanel({ paper, current, overview, quote, onQuoteChange, onOp
               <AssistantMessage
                 key={m.id}
                 m={m}
+                asked={msgs[i - 1]?.role === "user" ? msgs[i - 1] : null}
+                saved={savedIds.has(m.id)}
+                onToggleSave={onToggleSave}
+                onCards={onCards}
                 onJump={onJump}
                 onRetry={retry}
                 onRecheck={onRecheck}
@@ -315,6 +379,10 @@ export function ChatPanel({ paper, current, overview, quote, onQuoteChange, onOp
 
 function AssistantMessage({
   m,
+  asked,
+  saved,
+  onToggleSave,
+  onCards,
   last,
   onJump,
   onRetry,
@@ -322,6 +390,10 @@ function AssistantMessage({
   onOpenSettings,
 }: {
   m: Msg;
+  asked: Msg | null;
+  saved: boolean;
+  onToggleSave: (a: SavedAnswer) => void;
+  onCards: (question: string, quote: Quote | null, answer: string) => void;
   last: boolean;
   onJump: (i: number) => void;
   onRetry: () => void;
@@ -410,8 +482,59 @@ function AssistantMessage({
             {copied ? <Check /> : <Copy />}
             {copied ? "Copied" : "Copy"}
           </button>
+          {asked && !m.error && (
+            <>
+              <button
+                className="sr-btn sr-btn-flat sr-btn-small"
+                aria-pressed={saved}
+                title={saved ? "In your notes. Click to remove it." : "Keep this answer in Notes"}
+                onClick={() =>
+                  onToggleSave({
+                    id: m.id,
+                    question: asked.content,
+                    quote: asked.quote ?? null,
+                    answer: m.content,
+                    model: m.label ?? "",
+                    createdAt: Date.now(),
+                  })
+                }
+              >
+                {saved ? <BookmarkCheck /> : <Bookmark />}
+                {saved ? "Saved" : "Save as note"}
+              </button>
+              <button className="sr-btn sr-btn-flat sr-btn-small" title="Turn this answer into flashcards" onClick={() => onCards(asked.content, asked.quote ?? null, m.content)}>
+                <Layers />
+                Make cards
+              </button>
+            </>
+          )}
         </div>
       )}
+    </div>
+  );
+}
+
+/** A menu that closes on a click elsewhere or Escape. */
+function Popup({ className, anchor, onDismiss, children }: { className: string; anchor: string; onDismiss: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const dismiss = useRef(onDismiss);
+  dismiss.current = onDismiss;
+  useEffect(() => {
+    const down = (e: PointerEvent) => {
+      const t = e.target as HTMLElement;
+      if (!ref.current?.contains(t) && !t.closest(anchor)) dismiss.current();
+    };
+    const key = (e: KeyboardEvent) => e.key === "Escape" && dismiss.current();
+    window.addEventListener("pointerdown", down);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("pointerdown", down);
+      window.removeEventListener("keydown", key);
+    };
+  }, [anchor]);
+  return (
+    <div className={className} role="menu" ref={ref}>
+      {children}
     </div>
   );
 }

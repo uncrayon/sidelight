@@ -71,7 +71,7 @@ pub async fn ask(
 ) -> Result<(), ChatEvent> {
     let body = json!({ "model": model, "messages": messages, "stream": true });
     let resp = with_key(client().post(url(base, "chat/completions")), key)
-        .header("X-Title", "Smart Reader")
+        .header("X-Title", "Sidelight")
         .json(&body)
         .send()
         .await

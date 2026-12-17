@@ -210,6 +210,17 @@ pub struct AskRequest {
     web: bool,
     paper: Paper,
     messages: Vec<Message>,
+    /// What the answer is for: a chat reply, or flashcards as JSON.
+    #[serde(default)]
+    mode: Mode,
+}
+
+#[derive(Deserialize, Default, Clone, Copy, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum Mode {
+    #[default]
+    Chat,
+    Cards,
 }
 
 /// Sends events to the chat panel, and makes sure it gets exactly one Done or Error.
@@ -231,9 +242,10 @@ impl Emitter {
 async fn answer(p: Provider, model: Option<String>, req: AskRequest, emit: &mut (dyn FnMut(ChatEvent) + Send)) -> Result<(), ChatEvent> {
     match p.kind {
         Kind::Claude | Kind::Codex => {
-            let system = prompt::system(req.web);
+            let web = req.web && req.mode == Mode::Chat;
+            let system = if req.mode == Mode::Cards { prompt::cards_system() } else { prompt::system(web) };
             let prompt = prompt::transcript(&req.paper, &req.messages);
-            let ask = cli::Ask { system: &system, prompt: &prompt, model: model.as_deref(), web: req.web };
+            let ask = cli::Ask { system: &system, prompt: &prompt, model: model.as_deref(), web };
             if p.kind == Kind::Claude { cli::ask_claude(ask, emit).await } else { cli::ask_codex(ask, emit).await }
         }
         Kind::Api => {
@@ -244,7 +256,8 @@ async fn answer(p: Provider, model: Option<String>, req: AskRequest, emit: &mut 
             }
             let model = model.ok_or_else(|| error(format!("Choose a model for {} in Settings.", p.name), ErrorKind::Other))?;
             // These APIs have no web search here yet, so the model is told not to claim any.
-            let messages = prompt::api_messages(&prompt::system(false), &req.paper, &req.messages);
+            let system = if req.mode == Mode::Cards { prompt::cards_system() } else { prompt::system(false) };
+            let messages = prompt::api_messages(&system, &req.paper, &req.messages);
             api::ask(p.base_url.as_deref().unwrap_or_default(), key.as_deref(), &model, messages, emit).await
         }
     }

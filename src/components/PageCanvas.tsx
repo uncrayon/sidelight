@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { RenderTask } from "pdfjs-dist/types/src/display/api";
 import { pdfjs, type PDFDocumentProxy } from "../lib/pdf";
 import { forgetDrawn, keepDrawn, schedule, type Ticket } from "../lib/renderQueue";
@@ -15,6 +15,8 @@ interface Props {
   kind: "page" | "thumb";
   className: string;
   label: string;
+  /** Drawn over the page: highlights, search matches, links. Told whether the page is near the view. */
+  overlay?: (near: boolean) => ReactNode;
 }
 
 /**
@@ -40,7 +42,7 @@ function release(canvas: HTMLCanvasElement) {
 }
 
 /** One PDF page drawn on a canvas, with pdf.js's invisible text layer on top for selection. */
-export const PageCanvas = memo(function PageCanvas({ doc, index, scale, width, height, root, kind, className, label }: Props) {
+export const PageCanvas = memo(function PageCanvas({ doc, index, scale, width, height, root, kind, className, label, overlay }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -170,5 +172,9 @@ export const PageCanvas = memo(function PageCanvas({ doc, index, scale, width, h
     };
   }, [visible, hasDrawing, root, doc, index, kind]);
 
-  return <div ref={ref} className={className} style={{ width, height }} data-page={index + 1} aria-label={label} />;
+  return (
+    <div ref={ref} className={className} style={{ width, height }} data-page={index + 1} aria-label={label}>
+      {overlay?.(near)}
+    </div>
+  );
 });

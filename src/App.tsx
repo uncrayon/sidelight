@@ -1,29 +1,52 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ChatPanel, type Quote } from "./components/ChatPanel";
-import { EmptyState } from "./components/EmptyState";
+import { LoaderCircle } from "lucide-react";
 import { HeaderBar } from "./components/HeaderBar";
+import { Library, type LibraryError } from "./components/Library";
 import { MainMenu } from "./components/MainMenu";
-import { SelectionMenu } from "./components/SelectionMenu";
+import { Reader, type Tab, type TabView } from "./components/Reader";
+import { Review } from "./components/Review";
 import { SettingsView } from "./components/Settings";
-import { Sidebar, type SidebarView } from "./components/Sidebar";
-import { MAX_SCALE, MIN_SCALE, Viewer, type Zoom } from "./components/Viewer";
+import { type SidebarView } from "./components/Sidebar";
+import { TabBar } from "./components/TabBar";
+import { UpdateNotice } from "./components/UpdateNotice";
+import { MAX_SCALE, MIN_SCALE } from "./components/Viewer";
+import { openExternal } from "./components/Answer";
 import { useTheme } from "./hooks/useTheme";
 import { ai, type Overview } from "./lib/ai";
+import { cardsStore, deleteCardsOf } from "./lib/cards";
+import { SAVE_ERROR, flushAll, useDoc } from "./lib/docs";
+import { ankiText, saveExport } from "./lib/exporting";
 import { pickPdf, readPdfPath, type PickedFile } from "./lib/files";
-import { loadOutline, loadPaper, pageLabel, type LoadedPaper, type OutlineEntry, type PDFDocumentProxy } from "./lib/pdf";
+import { fingerprint } from "./lib/hash";
+import { fetchPaper, findBySource, findPaper, forgetPaper, library, savePaper, type PaperEntry, type PaperSource } from "./lib/library";
+import { forgetPaperDoc, paperDoc } from "./lib/paperData";
+import { loadOutline, loadPaper, pageLabel, renderCover } from "./lib/pdf";
 import { detectPlatform, inTauri } from "./lib/platform";
+import { findUpdate, type Update } from "./lib/updates";
 
 const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
-const VIEW_KEYS: Record<string, SidebarView> = { "1": "pages", "2": "outline", "3": "notes", "4": "guide" };
+const VIEW_KEYS: Record<string, SidebarView> = { "1": "pages", "2": "outline", "3": "notes", "4": "cards" };
 
 function describeError(e: unknown): string {
   const name = (e as { name?: string })?.name;
-  if (name === "PasswordException") return "This PDF is protected with a password, which Smart Reader can't open yet.";
+  if (name === "PasswordException") return "This PDF is protected with a password, which Sidelight can't open yet.";
   if (name === "InvalidPDFException") return "This file is damaged or isn't a PDF.";
   if (typeof e === "string") return e;
   return (e as Error)?.message || "Something went wrong while opening the file.";
+}
+
+interface Notice {
+  text: string;
+  action?: { label: string; run: () => void };
+}
+
+interface Opening extends PickedFile {
+  source: PaperSource;
+  title?: string | null;
+  /** Page to open at, instead of where the reader left off. */
+  start?: number;
 }
 
 let devOpened = false; // StrictMode runs effects twice in development
@@ -32,106 +55,237 @@ export default function App() {
   const platform = useMemo(detectPlatform, []);
   const { pref, setPref } = useTheme();
 
-  const [paper, setPaper] = useState<LoadedPaper | null>(null);
-  const [loadId, setLoadId] = useState(0);
-  const [outline, setOutline] = useState<OutlineEntry[] | null>(null);
-  const [current, setCurrent] = useState(0);
-  const [zoom, setZoom] = useState<Zoom>({ mode: "fit-width" });
-  const [scale, setScale] = useState(1);
-  const [jump, setJump] = useState<{ index: number; nonce: number } | null>(null);
+  const [tabs, setTabs] = useState<Tab[]>([]);
+  const [active, setActive] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarView, setSidebarView] = useState<SidebarView>("pages");
   const [chatOpen, setChatOpen] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [review, setReview] = useState<{ paperId: string | null } | null>(null);
+  const [removing, setRemoving] = useState<PaperEntry | null>(null);
+  const [update, setUpdate] = useState<Update | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
-  const [quote, setQuote] = useState<Quote | null>(null);
-  const [viewerEl, setViewerEl] = useState<HTMLDivElement | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [libError, setLibError] = useState<LibraryError | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const [dragging, setDragging] = useState(false);
+  const { value: lib } = useDoc(library);
+  const { value: cardsDoc } = useDoc(cardsStore);
 
-  const docRef = useRef<PDFDocumentProxy | null>(null);
-  const scaleRef = useRef(1);
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const activeRef = useRef(active);
+  activeRef.current = active;
 
-  const openFile = useCallback(async (file: PickedFile) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const next = await loadPaper(file.data, file.name);
-      docRef.current?.loadingTask.destroy();
-      docRef.current = next.doc;
-      setPaper(next);
-      setLoadId((n) => n + 1);
-      setCurrent(0);
-      setZoom({ mode: "fit-width" });
-      setJump(null);
-      setQuote(null);
-      setOutline(null);
-      loadOutline(next.doc)
-        .then(setOutline)
-        .catch(() => setOutline([]));
-    } catch (e) {
-      setError(describeError(e));
-    } finally {
-      setLoading(false);
-    }
+  const activeTab = tabs.find((t) => t.id === active) ?? null;
+
+  const patchTab = useCallback((id: string, patch: Partial<Tab>) => setTabs((ts) => ts.map((t) => (t.id === id ? { ...t, ...patch } : t))), []);
+
+  const patchView = useCallback((id: string, patch: Partial<TabView>) => {
+    setTabs((ts) => {
+      let changed = false;
+      const next = ts.map((t) => {
+        if (t.id !== id) return t;
+        const same = (Object.keys(patch) as (keyof TabView)[]).every((k) => t.view[k] === patch[k]);
+        if (same) return t;
+        changed = true;
+        return { ...t, view: { ...t.view, ...patch } };
+      });
+      return changed ? next : ts;
+    });
   }, []);
 
-  const openPath = useCallback(
-    async (path: string) => {
-      try {
-        await openFile(await readPdfPath(path));
-      } catch (e) {
-        setError(describeError(e));
-      }
+  const say = useCallback((text: string, action?: Notice["action"]) => setNotice({ text, action }), []);
+
+  /** Shows an error where it'll be seen: over the paper in front, or on the library page. */
+  const fail = useCallback(
+    (e: unknown, extra?: Partial<LibraryError>) => {
+      const message = describeError(e);
+      if (activeRef.current) {
+        const page = extra?.page;
+        say(message, page ? { label: "Open the page", run: () => openExternal(page) } : undefined);
+      } else setLibError({ message, ...extra });
     },
-    [openFile],
+    [say],
   );
 
-  const pickAndOpen = useCallback(async () => {
-    try {
-      const file = await pickPdf();
-      if (file) await openFile(file);
-    } catch (e) {
-      setError(describeError(e));
-    }
-  }, [openFile]);
+  /** Opens a PDF in a new tab, or brings its tab forward. Resolves with the paper's id. */
+  const openData = useCallback(
+    async (file: Opening): Promise<string> => {
+      const id = fingerprint(file.data);
+      const open = tabsRef.current.find((t) => t.id === id);
+      if (open) {
+        setActive(id);
+        if (file.start !== undefined) patchView(id, { jump: { index: file.start, nonce: Math.random() } });
+        return id;
+      }
+      await library.loaded;
+      const entry = findPaper(id);
+      const loaded = await loadPaper(file.data, file.name);
+      const paper = { ...loaded, title: file.title || entry?.title || loaded.title };
+      savePaper({ id, title: paper.title ?? file.name, fileName: file.name, pages: paper.sizes.length, source: file.source, openedAt: Date.now() });
+      const start = Math.min(file.start ?? entry?.lastPage ?? 0, paper.sizes.length - 1);
+      const view: TabView = { current: start, zoom: { mode: "fit-width" }, scale: 1, jump: start ? { index: start, nonce: Math.random() } : null };
+      setTabs((ts) => [...ts, { id, paper, outline: null, view }]);
+      setActive(id);
+      setLibError(null);
+      loadOutline(paper.doc)
+        .then((outline) => patchTab(id, { outline }))
+        .catch(() => patchTab(id, { outline: [] }));
+      if (!entry?.cover) renderCover(paper.doc).then((cover) => savePaper({ id, cover }), () => {});
+      return id;
+    },
+    [patchTab, patchView],
+  );
 
-  const closePaper = useCallback(() => {
-    docRef.current?.loadingTask.destroy();
-    docRef.current = null;
-    setPaper(null);
-    setOutline(null);
-    setError(null);
+  const run = useCallback(
+    async (label: string, work: () => Promise<unknown>, extra?: Partial<LibraryError>) => {
+      setBusy(label);
+      setLibError(null);
+      try {
+        await work();
+      } catch (e) {
+        fail(e, extra);
+      } finally {
+        setBusy(null);
+      }
+    },
+    [fail],
+  );
+
+  const openPath = useCallback(
+    (path: string) => run("Opening…", async () => openData({ ...(await readPdfPath(path)), source: { kind: "file", path } })),
+    [run, openData],
+  );
+
+  const pickAndOpen = useCallback(
+    () =>
+      run("Opening…", async () => {
+        const file = await pickPdf();
+        if (file) await openData({ ...file, source: { kind: "file", path: file.path ?? "" } });
+      }),
+    [run, openData],
+  );
+
+  /** Opens an arXiv number or link, a DOI, or a PDF's address. */
+  const openLink = useCallback(
+    (input: string) =>
+      run("Downloading…", async () => {
+        if (!inTauri()) {
+          // A plain browser (development only) can fetch the files Vite serves.
+          const r = await fetch(input);
+          if (!r.ok) throw new Error(`Couldn't download ${input}.`);
+          const url = new URL(input, location.href).href;
+          await openData({ name: input.split("/").pop() || "paper.pdf", data: new Uint8Array(await r.arrayBuffer()), source: { kind: "url", ref: url, url } });
+          return;
+        }
+        const got = await fetchPaper(input);
+        if (got.status === "notFound") {
+          fail(got.message, { page: got.page });
+          return;
+        }
+        const file = await readPdfPath(got.path);
+        await openData({ ...file, title: got.title, source: { kind: got.kind, ref: got.reference, url: got.url, path: got.path } });
+      }),
+    [run, fail, openData],
+  );
+
+  const openEntry = useCallback(
+    (entry: PaperEntry, start?: number) => {
+      if (tabsRef.current.some((t) => t.id === entry.id)) {
+        setActive(entry.id);
+        if (start !== undefined) patchView(entry.id, { jump: { index: start, nonce: Math.random() } });
+        return;
+      }
+      const s = entry.source;
+      run(
+        "Opening…",
+        async () => {
+          let file: PickedFile;
+          if (s.kind === "file") {
+            if (!s.path) throw new Error(`Open “${entry.fileName}” again from your computer.`);
+            try {
+              file = await readPdfPath(s.path);
+            } catch {
+              throw new Error(`Couldn't find “${entry.fileName}”. It may have been moved or deleted.`);
+            }
+          } else if (s.path && inTauri()) {
+            try {
+              file = await readPdfPath(s.path);
+            } catch {
+              // The downloaded copy is gone: download it again.
+              const existing = findBySource(s.kind, s.ref);
+              const got = await fetchPaper(s.ref);
+              if (got.status === "notFound") throw new Error(got.message);
+              file = await readPdfPath(got.path);
+              if (existing) savePaper({ id: existing.id, source: { ...s, path: got.path } });
+            }
+          } else {
+            const r = await fetch(s.url);
+            if (!r.ok) throw new Error(`Couldn't download ${s.url}.`);
+            file = { name: entry.fileName, data: new Uint8Array(await r.arrayBuffer()) };
+          }
+          await openData({ ...file, source: s, title: entry.title, start });
+        },
+        s.kind === "file" ? { locate: entry } : undefined,
+      );
+    },
+    [run, openData, patchView],
+  );
+
+  const locate = useCallback(
+    (entry: PaperEntry) =>
+      run("Opening…", async () => {
+        const file = await pickPdf();
+        if (!file) return;
+        await openData({ ...file, source: { kind: "file", path: file.path ?? "" }, title: entry.title });
+      }),
+    [run, openData],
+  );
+
+  const closeTab = useCallback((id: string) => {
+    const list = tabsRef.current;
+    const i = list.findIndex((t) => t.id === id);
+    if (i < 0) return;
+    paperDoc(id).flush();
+    list[i].paper.doc.loadingTask.destroy();
+    setTabs((ts) => ts.filter((t) => t.id !== id));
+    if (activeRef.current === id) setActive((list[i + 1] ?? list[i - 1])?.id ?? null);
   }, []);
+
+  const removePaper = async (entry: PaperEntry) => {
+    setRemoving(null);
+    closeTab(entry.id);
+    deleteCardsOf(entry.id);
+    await forgetPaperDoc(entry.id).catch(() => {});
+    await forgetPaper(entry);
+  };
 
   const quit = useCallback(() => {
     if (inTauri()) getCurrentWindow().close();
   }, []);
 
-  const jumpTo = useCallback((index: number) => setJump({ index, nonce: Math.random() }), []);
-
-  const onScale = useCallback((s: number) => {
-    scaleRef.current = s;
-    setScale(s);
-  }, []);
-
-  const zoomStep = useCallback((direction: 1 | -1) => {
-    setZoom((z) => {
-      const s = z.mode === "scale" ? z.scale : scaleRef.current;
+  const zoomStep = useCallback(
+    (direction: 1 | -1) => {
+      const id = activeRef.current;
+      const t = tabsRef.current.find((x) => x.id === id);
+      if (!t) return;
+      const s = t.view.zoom.mode === "scale" ? t.view.zoom.scale : t.view.scale;
       const next =
         direction > 0
           ? (ZOOM_STEPS.find((v) => v > s * 1.001) ?? MAX_SCALE)
           : ([...ZOOM_STEPS].reverse().find((v) => v < s * 0.999) ?? MIN_SCALE);
-      return { mode: "scale", scale: next };
-    });
-  }, []);
+      patchView(t.id, { zoom: { mode: "scale", scale: next } });
+    },
+    [patchView],
+  );
 
-  const fitWidth = useCallback(() => setZoom({ mode: "fit-width" }), []);
+  const fitWidth = useCallback(() => activeRef.current && patchView(activeRef.current, { zoom: { mode: "fit-width" } }), [patchView]);
 
   const onPageEntry = (text: string) => {
-    if (!paper) return;
+    if (!activeTab) return;
+    const { paper } = activeTab;
     const t = text.trim();
     let index = paper.labels ? paper.labels.findIndex((l) => l === t) : -1;
     if (index < 0) {
@@ -139,18 +293,33 @@ export default function App() {
       if (Number.isNaN(n)) return;
       index = Math.min(paper.sizes.length, Math.max(1, n)) - 1;
     }
-    jumpTo(index);
+    patchView(activeTab.id, { jump: { index, nonce: Math.random() } });
   };
+
+  const showSidebarView = useCallback((v: SidebarView) => {
+    setSidebarOpen(true);
+    setSidebarView(v);
+  }, []);
+  const openChat = useCallback(() => setChatOpen(true), []);
+  const openSettings = useCallback(() => setSettingsOpen(true), []);
+  const startReview = useCallback((paperId: string | null) => setReview({ paperId }), []);
+
+  const titleOf = useCallback((id: string) => findPaper(id)?.title || "Paper", []);
 
   // Development only: ?open=/dev-files/x.pdf (browser) or VITE_BENCH=/dev-files/x.pdf (any
   // webview, then runs src/dev/bench.ts) opens a PDF served by Vite.
   useEffect(() => {
     if (!import.meta.env.DEV || devOpened) return;
-    const ask = import.meta.env.VITE_ASK as string | undefined;
-    if (ask) {
+    if (import.meta.env.VITE_LIBRARY_PROBE) {
+      devOpened = true;
+      import("./dev/libraryProbe").then(({ runLibraryProbe }) => runLibraryProbe());
+      return;
+    }
+    const askProbe = import.meta.env.VITE_ASK as string | undefined;
+    if (askProbe) {
       devOpened = true;
       import("./dev/askProbe").then(({ runAskProbe }) =>
-        runAskProbe(ask, import.meta.env.VITE_ASK_PROVIDER, import.meta.env.VITE_ASK_Q || "In two sentences, what does this paper show? Cite pages."),
+        runAskProbe(askProbe, import.meta.env.VITE_ASK_PROVIDER, import.meta.env.VITE_ASK_Q || "In two sentences, what does this paper show? Cite pages."),
       );
       return;
     }
@@ -161,14 +330,17 @@ export default function App() {
     const openedAt = performance.now();
     fetch(url)
       .then((r) => r.arrayBuffer())
-      .then((b) => openFile({ name: url.split("/").pop() || "paper.pdf", data: new Uint8Array(b) }))
-      .then(async () => {
+      .then((b) => {
+        const href = new URL(url, location.href).href;
+        return openData({ name: url.split("/").pop() || "paper.pdf", data: new Uint8Array(b), source: { kind: "url", ref: href, url: href } });
+      })
+      .then(async (id) => {
         if (!bench) return;
         const { runBench } = await import("./dev/bench");
-        await runBench(openedAt, (scale) => setZoom({ mode: "scale", scale }));
+        await runBench(openedAt, (scale) => patchView(id, { zoom: { mode: "scale", scale } }));
       })
-      .catch((e) => setError(describeError(e)));
-  }, [openFile]);
+      .catch((e) => fail(e));
+  }, [openData, patchView, fail]);
 
   // Which models are ready. Checking Claude and Codex runs their apps, so it takes a moment.
   const refreshOverview = useCallback(async () => {
@@ -178,22 +350,44 @@ export default function App() {
       setOverview({ providers: [], defaultProvider: null, web: true });
     }
   }, []);
+  // Look for a new version once at launch. Offline or no release yet: say nothing.
+  useEffect(() => {
+    findUpdate().then(setUpdate, () => {});
+  }, []);
+
   useEffect(() => {
     refreshOverview();
   }, [refreshOverview]);
 
-  const askAbout = useCallback((q: Quote) => {
-    setQuote(q);
-    setChatOpen(true);
+  // Save everything before the window closes.
+  useEffect(() => {
+    if (!inTauri()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    getCurrentWindow()
+      .onCloseRequested(async () => {
+        await flushAll();
+      })
+      .then((u) => (disposed ? u() : (unlisten = u)));
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, []);
 
-  // The window's own title, for the taskbar and window switcher.
-  const title = paper ? (paper.title ?? paper.fileName) : "Smart Reader";
   useEffect(() => {
-    const full = paper ? `${title} — Smart Reader` : "Smart Reader";
+    const onError = (e: Event) => say(`Couldn't save: ${(e as CustomEvent<string>).detail}`);
+    window.addEventListener(SAVE_ERROR, onError);
+    return () => window.removeEventListener(SAVE_ERROR, onError);
+  }, [say]);
+
+  // The window's own title, for the taskbar and window switcher.
+  const title = activeTab ? (activeTab.paper.title ?? activeTab.paper.fileName) : "Sidelight";
+  useEffect(() => {
+    const full = activeTab ? `${title} — Sidelight` : "Sidelight";
     document.title = full;
     if (inTauri()) getCurrentWindow().setTitle(full).catch(() => {});
-  }, [paper, title]);
+  }, [activeTab, title]);
 
   // Files dropped on the window. Tauri hands over paths; a plain browser hands over File objects.
   useEffect(() => {
@@ -207,9 +401,11 @@ export default function App() {
         else if (p.type === "leave") setDragging(false);
         else if (p.type === "drop") {
           setDragging(false);
-          const pdf = p.paths.find((x) => /\.pdf$/i.test(x));
-          if (pdf) openPath(pdf);
-          else setError("Only PDF files can be opened.");
+          const pdfs = p.paths.filter((x) => /\.pdf$/i.test(x));
+          if (!pdfs.length) fail("Only PDF files can be opened.");
+          (async () => {
+            for (const path of pdfs) await openPath(path);
+          })();
         }
       })
       .then((u) => (disposed ? u() : (unlisten = u)));
@@ -217,7 +413,7 @@ export default function App() {
       disposed = true;
       unlisten?.();
     };
-  }, [openPath]);
+  }, [openPath, fail]);
 
   const webDrop = inTauri()
     ? {}
@@ -226,34 +422,47 @@ export default function App() {
           e.preventDefault();
           setDragging(true);
         },
-        onDragLeave: () => setDragging(false),
+        onDragLeave: (e: React.DragEvent) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false);
+        },
         onDrop: async (e: React.DragEvent) => {
           e.preventDefault();
           setDragging(false);
           const file = Array.from(e.dataTransfer.files).find((f) => /\.pdf$/i.test(f.name));
-          if (file) await openFile({ name: file.name, data: new Uint8Array(await file.arrayBuffer()) });
-          else setError("Only PDF files can be opened.");
+          if (!file) return fail("Only PDF files can be opened.");
+          const data = new Uint8Array(await file.arrayBuffer());
+          run("Opening…", () => openData({ name: file.name, data, source: { kind: "file", path: "" } }));
         },
       };
 
-  // An error shown over an open paper fades after a few seconds.
+  // A notice fades after a few seconds.
   useEffect(() => {
-    if (!paper || !error) return;
-    const t = setTimeout(() => setError(null), 5000);
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), notice.action ? 9000 : 5000);
     return () => clearTimeout(t);
-  }, [paper, error]);
+  }, [notice]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
       const handled = () => e.preventDefault();
-      if (mod && key === "o") return handled(), void pickAndOpen();
       if (mod && key === "q") return handled(), quit();
+      if (review || settingsOpen) return;
+      if (mod && key === "o") return handled(), void pickAndOpen();
       if (e.key === "F10") return handled(), setMenuOpen((o) => !o);
       if (mod && e.key === ",") return handled(), setSettingsOpen(true);
-      if (!paper) return;
-      if (mod && key === "w") return handled(), closePaper();
+      if (mod && key === "t") return handled(), setActive(null);
+      const list = tabsRef.current;
+      if (list.length && mod && (e.key === "Tab" || e.key === "PageDown" || e.key === "PageUp")) {
+        handled();
+        const back = e.key === "PageUp" || (e.key === "Tab" && e.shiftKey);
+        const i = list.findIndex((t) => t.id === activeRef.current);
+        const next = i < 0 ? (back ? list.length - 1 : 0) : (i + (back ? -1 : 1) + list.length) % list.length;
+        return setActive(list[next].id);
+      }
+      if (!activeRef.current) return;
+      if (mod && key === "w") return handled(), closeTab(activeRef.current);
       if (e.key === "F9") return handled(), setSidebarOpen((o) => !o);
       if (mod && key === "j") return handled(), setChatOpen((o) => !o);
       if (mod && (e.key === "=" || e.key === "+")) return handled(), zoomStep(1);
@@ -261,25 +470,33 @@ export default function App() {
       if (mod && e.key === "0") return handled(), fitWidth();
       if (mod && VIEW_KEYS[e.key]) {
         handled();
-        setSidebarOpen(true);
-        setSidebarView(VIEW_KEYS[e.key]);
+        showSidebarView(VIEW_KEYS[e.key]);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [paper, pickAndOpen, quit, closePaper, zoomStep, fitWidth]);
+  }, [review, settingsOpen, pickAndOpen, quit, closeTab, zoomStep, fitWidth, showSidebarView]);
+
+  const exportAllCards = async () => {
+    const where = await saveExport("Sidelight cards.txt", ankiText(cardsDoc.cards, titleOf), "anki").catch((e) => (fail(e), null));
+    if (where) say("Cards exported. In Anki, choose File › Import.");
+  };
+
+  const showTabs = tabs.length > 1 || (tabs.length > 0 && active === null);
+  const openIds = useMemo(() => new Set(tabs.map((t) => t.id)), [tabs]);
+  const removingCards = removing ? cardsDoc.cards.filter((c) => c.paperId === removing.id).length : 0;
 
   return (
     <div className="app" data-platform={platform} {...webDrop}>
       <HeaderBar
         platform={platform}
         title={title}
-        subtitle={paper?.title ? paper.fileName : null}
-        hasPaper={!!paper}
-        pageLabel={paper ? pageLabel(paper, current) : ""}
-        pageCount={paper?.sizes.length ?? 0}
+        subtitle={activeTab?.paper.title ? activeTab.paper.fileName : null}
+        hasPaper={!!activeTab}
+        pageLabel={activeTab ? pageLabel(activeTab.paper, activeTab.view.current) : ""}
+        pageCount={activeTab?.paper.sizes.length ?? 0}
         onPageEntry={onPageEntry}
-        zoomText={`${Math.round(scale * 100)}%`}
+        zoomText={`${Math.round((activeTab?.view.scale ?? 1) * 100)}%`}
         onZoomIn={() => zoomStep(1)}
         onZoomOut={() => zoomStep(-1)}
         onFitWidth={fitWidth}
@@ -290,75 +507,138 @@ export default function App() {
         menuOpen={menuOpen}
         onToggleMenu={() => setMenuOpen((o) => !o)}
       />
+      {showTabs && (
+        <TabBar
+          tabs={tabs.map((t) => ({ id: t.id, title: t.paper.title ?? t.paper.fileName }))}
+          active={active}
+          onSelect={setActive}
+          onClose={closeTab}
+          onLibrary={() => setActive(null)}
+        />
+      )}
       {menuOpen && (
         <MainMenu
           theme={pref}
           onTheme={setPref}
           onOpen={pickAndOpen}
+          onLibrary={() => setActive(null)}
           onClose={quit}
-          canCloseDocument={!!paper}
-          onCloseDocument={closePaper}
-          onSettings={() => setSettingsOpen(true)}
+          canCloseDocument={!!activeTab}
+          onCloseDocument={() => activeRef.current && closeTab(activeRef.current)}
+          onSettings={openSettings}
           onDismiss={() => setMenuOpen(false)}
         />
       )}
       <div className="app-body">
-        {paper ? (
-          <>
-            {sidebarOpen && (
-              <Sidebar
-                paper={paper}
-                outline={outline}
-                current={current}
-                view={sidebarView}
-                onView={setSidebarView}
-                onJump={jumpTo}
-              />
+        {tabs.map((t) => (
+          <Reader
+            key={t.id}
+            tab={t}
+            active={t.id === active}
+            onView={patchView}
+            onZoomStep={zoomStep}
+            sidebarOpen={sidebarOpen}
+            sidebarView={sidebarView}
+            onSidebarView={showSidebarView}
+            chatOpen={chatOpen}
+            onChatOpen={openChat}
+            overview={overview}
+            onRecheck={refreshOverview}
+            onOpenSettings={openSettings}
+            onReview={startReview}
+            onOpenLink={openLink}
+            onNotice={say}
+          />
+        ))}
+        {active === null && (
+          <Library
+            papers={lib.papers}
+            openIds={openIds}
+            cards={cardsDoc.cards}
+            busy={busy}
+            error={libError}
+            dragging={dragging}
+            onPick={pickAndOpen}
+            onOpenLink={openLink}
+            onOpenEntry={(e) => openEntry(e)}
+            onRemove={setRemoving}
+            onReview={() => startReview(null)}
+            onExportCards={exportAllCards}
+            onLocate={locate}
+            onOpenPage={openExternal}
+            onDismissError={() => setLibError(null)}
+          />
+        )}
+        {dragging && active !== null && <div className="drop-overlay">Drop to open</div>}
+        {(notice || (busy && active !== null)) && (
+          <div className="toast sr-osd notice" role="status">
+            {busy && active !== null && !notice ? (
+              <>
+                <LoaderCircle className="sr-icon spin" />
+                {busy}
+              </>
+            ) : (
+              <>
+                <span>{notice!.text}</span>
+                {notice!.action && (
+                  <button
+                    className="sr-btn sr-btn-small notice-action"
+                    onClick={() => {
+                      notice!.action!.run();
+                      setNotice(null);
+                    }}
+                  >
+                    {notice!.action.label}
+                  </button>
+                )}
+              </>
             )}
-            <Viewer
-              key={loadId}
-              paper={paper}
-              zoom={zoom}
-              jump={jump}
-              onScale={onScale}
-              onPageChange={setCurrent}
-              onZoomStep={zoomStep}
-              onViewerElement={setViewerEl}
-            />
-            <SelectionMenu viewer={viewerEl} onAsk={askAbout} />
-            {chatOpen && (
-              <ChatPanel
-                key={`chat-${loadId}`}
-                paper={paper}
-                current={current}
-                overview={overview}
-                quote={quote}
-                onQuoteChange={setQuote}
-                onOpenSettings={() => setSettingsOpen(true)}
-                onRecheck={refreshOverview}
-                onJump={jumpTo}
-              />
-            )}
-            {error && (
-              <div className="toast sr-osd" role="alert">
-                {error}
-              </div>
-            )}
-          </>
-        ) : (
-          <EmptyState dragging={dragging} loading={loading} error={error} onOpen={pickAndOpen} />
+          </div>
         )}
       </div>
       {settingsOpen && (
         <div className="settings-layer">
-          <SettingsView
-            platform={platform}
-            overview={overview}
-            onChanged={refreshOverview}
-            onBack={() => setSettingsOpen(false)}
-          />
+          <SettingsView platform={platform} overview={overview} onChanged={refreshOverview} onBack={() => setSettingsOpen(false)} onUpdate={setUpdate} />
         </div>
       )}
+      {review && (
+        <Review
+          platform={platform}
+          paperId={review.paperId}
+          titleOf={titleOf}
+          onClose={() => setReview(null)}
+          onOpenPage={(paperId, page) => {
+            setReview(null);
+            const entry = findPaper(paperId);
+            if (entry) openEntry(entry, page);
+          }}
+        />
+      )}
+      {removing && (
+        <div className="modal-backdrop">
+          <div className="modal confirm" role="alertdialog" aria-modal="true" aria-labelledby="remove-title">
+            <header className="modal-head">
+              <h2 id="remove-title">Remove “{removing.title || removing.fileName}”?</h2>
+            </header>
+            <div className="modal-body">
+              <p>
+                Its highlights, notes and chats
+                {removingCards ? ` and ${removingCards === 1 ? "1 flashcard" : `${removingCards} flashcards`}` : ""} are deleted.{" "}
+                {removing.source.kind === "file" ? "The PDF file itself stays where it is." : removing.source.path ? "So is the copy Sidelight downloaded." : ""}
+              </p>
+            </div>
+            <footer className="modal-foot">
+              <button className="sr-btn" autoFocus onClick={() => setRemoving(null)}>
+                Cancel
+              </button>
+              <button className="sr-btn sr-btn-destructive" onClick={() => removePaper(removing)}>
+                Remove
+              </button>
+            </footer>
+          </div>
+        </div>
+      )}
+      {update && <UpdateNotice update={update} onDismiss={() => setUpdate(null)} />}
     </div>
   );
 }
