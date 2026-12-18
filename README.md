@@ -32,7 +32,7 @@ Everything stays on your computer, as JSON files in Sidelight's data folder:
 
 ## Install
 
-Download the file for your system from the [latest release](https://github.com/uncrayon/smart-reader/releases/latest): a `.dmg` for macOS, the `-setup.exe` for Windows, or a `.deb`, `.rpm` or `.AppImage` for Linux. Sidelight checks for new versions when it starts and offers to restart into them.
+Download the file for your system from the [latest release](https://github.com/uncrayon/sidelight/releases/latest): a `.dmg` for macOS, the `-setup.exe` for Windows, or a `.deb`, `.rpm` or `.AppImage` for Linux. Sidelight checks for new versions when it starts and offers to restart into them.
 
 The Windows installer isn't signed yet, so Windows may say it protected your PC: choose **More info**, then **Run anyway**.
 

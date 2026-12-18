@@ -43,6 +43,9 @@
   },
   "bundle": {
     "active": true,
+    "category": "Education",
+    "shortDescription": "Read research papers with an AI beside you",
+    "longDescription": "A paper reader with a chat beside the PDF. Answers cite the pages they come from, using your Claude or Codex subscription or an API key. Highlights, notes and flashcards are kept per paper.",
     "targets": [
       "deb",
       "rpm",
@@ -64,7 +67,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY0NzhFQzYzQ0U3RjVCRUYKUldUdlczL09ZK3g0WkROR0VKU3U1akdONFVHL3Q1NEZQb3ViZ1lHaytxVTl4bzhsdXpRZEJDNy8K",
       "endpoints": [
-        "https://github.com/uncrayon/smart-reader/releases/latest/download/latest.json"
+        "https://github.com/uncrayon/sidelight/releases/latest/download/latest.json"
       ],
       "requireSignedVersion": true,
       "windows": {

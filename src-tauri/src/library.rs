@@ -271,7 +271,7 @@ const MAX_HTML: usize = 4 * 1024 * 1024;
 
 fn client() -> Result<Client, String> {
     Client::builder()
-        .user_agent(concat!("Sidelight/", env!("CARGO_PKG_VERSION"), " (paper reader; +https://github.com/uncrayon/smart-reader)"))
+        .user_agent(concat!("Sidelight/", env!("CARGO_PKG_VERSION"), " (paper reader; +https://github.com/uncrayon/sidelight)"))
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(180))
         .build()
