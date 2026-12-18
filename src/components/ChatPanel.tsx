@@ -13,26 +13,26 @@ import {
   Layers,
   LoaderCircle,
   MessageSquare,
+  MessagesSquare,
   Plus,
   Quote as QuoteIcon,
   Sparkles,
   Square,
   X,
 } from "lucide-react";
-import { ai, pickerLabel, pickProvider, providerLabel, type ChatEvent, type ChatTurn, type Overview, type Provider } from "../lib/ai";
+import { ai, pickerLabel, pickProvider, providerLabel, type ChatTurn, type Overview, type Provider } from "../lib/ai";
 import { ModelPicker } from "./ModelPicker";
+import { SideChat, type SidePlace } from "./SideChat";
+import { chatSelection, type ChatPick } from "../lib/chatSelection";
+import { newId as sideId } from "../lib/docs";
 import type { PastChat, Quote, SavedAnswer, StoredMsg } from "../lib/paperData";
+import { reduce, type Msg } from "../lib/chat";
 import type { LoadedPaper } from "../lib/pdf";
 import { pageTexts, paperContext } from "../lib/paperText";
 import { Answer, hostOf, openExternal, sourcesOf } from "./Answer";
 
 export type { Quote };
 
-/** A message on screen: a saved one, or an answer still being written. */
-interface Msg extends StoredMsg {
-  status?: string;
-  streaming?: boolean;
-}
 
 interface Props {
   paper: LoadedPaper;
@@ -69,20 +69,6 @@ const newId = () => `${Date.now().toString(36)}-${nextId++}`;
 
 const when = (t: number) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 
-function reduce(m: Msg, e: ChatEvent): Msg {
-  switch (e.type) {
-    case "status":
-      return { ...m, status: e.text };
-    case "delta":
-      return { ...m, content: m.content + e.text, status: undefined };
-    case "replace":
-      return { ...m, content: e.text, status: undefined };
-    case "done":
-      return { ...m, streaming: false, status: undefined };
-    case "error":
-      return { ...m, streaming: false, status: undefined, error: { message: e.message, kind: e.kind } };
-  }
-}
 
 export function ChatPanel({
   paper,
@@ -113,6 +99,10 @@ export function ChatPanel({
   const running = useRef<string | null>(null);
   const thread = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  const panel = useRef<HTMLElement>(null);
+  // Text selected in a message, with where its bar goes in the panel.
+  const [pick, setPick] = useState<(ChatPick & { x: number; y: number; below: boolean }) | null>(null);
+  const [side, setSide] = useState<{ id: string; quote: string; history: ChatTurn[]; place: SidePlace } | null>(null);
 
   const provider = pickProvider(overview, providerId);
   const patchProvider = (id: string, patch: Partial<Provider>) =>
@@ -141,6 +131,66 @@ export function ChatPanel({
     if (quote) input.current?.focus();
   }, [quote]);
 
+  // Selecting text in a message offers to quote it or ask about it in a side chat.
+  useEffect(() => {
+    const el = thread.current;
+    if (!el) return;
+    const read = () => {
+      const p = chatSelection(el);
+      const box = panel.current?.getBoundingClientRect();
+      if (!p || !box) return setPick(null);
+      const x = Math.min(Math.max(p.rect.left + p.rect.width / 2 - box.left, 110), box.width - 110);
+      const below = p.rect.top - box.top < 96;
+      setPick({ ...p, x, y: below ? p.rect.bottom - box.top + 8 : p.rect.top - box.top - 8, below });
+    };
+    const up = () => setTimeout(read, 0);
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPick(null);
+      else if (e.shiftKey) setTimeout(read, 0);
+    };
+    const collapse = () => getSelection()?.isCollapsed && setPick(null);
+    const hide = () => setPick(null);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("scroll", hide, { passive: true });
+    window.addEventListener("keyup", key);
+    document.addEventListener("selectionchange", collapse);
+    return () => {
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("scroll", hide);
+      window.removeEventListener("keyup", key);
+      document.removeEventListener("selectionchange", collapse);
+    };
+  }, []);
+
+  const quotePick = () => {
+    if (!pick) return;
+    onQuoteChange({ text: pick.text, page: current, fromChat: true });
+    getSelection()?.removeAllRanges();
+    setPick(null);
+  };
+
+  const askAside = () => {
+    const box = panel.current?.getBoundingClientRect();
+    if (!pick || !box) return;
+    // The chat up to the passage; a question's passage brings its answer along.
+    let upto = msgs.findIndex((m) => m.id === pick.msgId);
+    if (msgs[upto]?.role === "user" && msgs[upto + 1]?.role === "assistant") upto += 1;
+    const history: ChatTurn[] = msgs
+      .slice(0, upto + 1)
+      .filter((m) => !m.error && m.content.trim())
+      .map((m) => ({ role: m.role, content: m.prompt ?? m.content }));
+    // Below the passage when there's room, else above it, filling the space on that side.
+    const below = box.bottom - pick.rect.bottom - 20;
+    const above = pick.rect.top - box.top - 64;
+    const place: SidePlace =
+      below >= 280 || below >= above
+        ? { top: Math.max(pick.rect.bottom - box.top + 8, 52), maxHeight: Math.max(below, 200) }
+        : { bottom: box.bottom - pick.rect.top + 8, maxHeight: Math.max(above, 200) };
+    setSide({ id: `${chatId}-side-${sideId()}`, quote: pick.text, history, place });
+    getSelection()?.removeAllRanges();
+    setPick(null);
+  };
+
   // Follow the answer as it grows, unless the reader scrolled up to read.
   useEffect(() => {
     const el = thread.current;
@@ -151,7 +201,8 @@ export function ChatPanel({
 
   const send = async (text: string, q: Quote | null, history: Msg[]) => {
     if (!provider || !text.trim()) return;
-    const prompt = q ? `About this passage on page ${q.page + 1}:\n> ${q.text.replace(/\n/g, "\n> ")}\n\n${text.trim()}` : text.trim();
+    const about = q?.fromChat ? "About this part of our conversation" : `About this passage on page ${(q?.page ?? 0) + 1}`;
+    const prompt = q ? `${about}:\n> ${q.text.replace(/\n/g, "\n> ")}\n\n${text.trim()}` : text.trim();
     const user: Msg = { id: newId(), role: "user", content: text.trim(), prompt, quote: q };
     const answer: Msg = { id: newId(), role: "assistant", content: "", label: providerLabel(provider) + (provider.effort ? ` · ${provider.effort}` : ""), status: "Reading the paper…", streaming: true };
     setMsgs([...history, user, answer]);
@@ -218,7 +269,7 @@ export function ChatPanel({
   };
 
   return (
-    <aside className="sr-chat" aria-label="Chat">
+    <aside className="sr-chat" aria-label="Chat" ref={panel}>
       <div className="chat-head">
         <span>Ask about this paper</span>
         <span className="chat-history-anchor">
@@ -289,7 +340,7 @@ export function ChatPanel({
         ) : (
           msgs.map((m, i) =>
             m.role === "user" ? (
-              <div key={m.id} className="sr-msg-user">
+              <div key={m.id} className="sr-msg-user" data-msg={m.id}>
                 {m.quote && (
                   <div className="sr-quote">
                     <QuoteIcon className="sr-icon" />
@@ -317,6 +368,41 @@ export function ChatPanel({
         )}
       </div>
 
+      {pick && (
+        <div
+          className="sr-popover chat-pick"
+          role="toolbar"
+          aria-label="Selected text"
+          style={{ left: pick.x, top: pick.y, transform: pick.below ? "translateX(-50%)" : "translate(-50%, -100%)" }}
+          onPointerDown={(e) => e.preventDefault()} // keep the selection
+        >
+          <button className="sr-btn sr-btn-flat" onClick={askAside}>
+            <MessagesSquare />
+            Ask in side chat
+          </button>
+          <span className="sr-popover-sep" />
+          <button className="sr-btn sr-btn-flat" onClick={quotePick}>
+            <QuoteIcon />
+            Quote
+          </button>
+        </div>
+      )}
+      {side && (
+        <SideChat
+          key={side.id}
+          id={side.id}
+          provider={provider}
+          web={useWeb}
+          paper={paper}
+          current={current}
+          history={side.history}
+          quote={side.quote}
+          place={side.place}
+          onJump={onJump}
+          onClose={() => setSide(null)}
+        />
+      )}
+
       <div className="chat-foot">
         <div className="sr-composer">
           {quote && (
@@ -332,7 +418,7 @@ export function ChatPanel({
             ref={input}
             rows={2}
             aria-label="Ask about the paper"
-            placeholder={quote ? "Ask about this passage" : msgs.length ? "Ask a follow-up" : "Ask about this paper"}
+            placeholder={quote ? (quote.fromChat ? "Ask about this part" : "Ask about this passage") : msgs.length ? "Ask a follow-up" : "Ask about this paper"}
             value={draft}
             disabled={!provider}
             onChange={(e) => setDraft(e.target.value)}
@@ -435,7 +521,7 @@ function AssistantMessage({
   const [copied, setCopied] = useState(false);
   const sources = m.streaming ? [] : sourcesOf(m.content);
   return (
-    <div className="sr-msg-ai">
+    <div className="sr-msg-ai" data-msg={m.id}>
       <div className="sr-msg-head">
         <Sparkles className="sr-icon" />
         <span>{m.label}</span>

@@ -170,7 +170,7 @@ export const ask = {
   fromAnswer: (question: string, quote: Quote | null, answer: string) =>
     `Turn this question and answer from our conversation about the paper into 1 to 3 flashcards. Keep only what is worth remembering.
 
-Question: ${question}${quote ? `\nAbout this passage on page ${quote.page + 1}:\n${quoted(quote.text)}` : ""}
+Question: ${question}${quote ? `\n${quote.fromChat ? "About this part of the conversation" : `About this passage on page ${quote.page + 1}`}:\n${quoted(quote.text)}` : ""}
 
 Answer:
 ${answer}`,

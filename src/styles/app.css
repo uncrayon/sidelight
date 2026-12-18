@@ -326,10 +326,101 @@ textarea,
 
 /* Chat */
 .sr-chat {
+  position: relative;
   flex: none;
   display: flex;
   flex-direction: column;
   min-height: 0;
+}
+/* Messages can be selected, to quote them or ask about them in a side chat. */
+.sr-chat .answer,
+.sr-msg-user {
+  user-select: text;
+  -webkit-user-select: text;
+}
+.chat-pick {
+  position: absolute;
+  z-index: 25;
+  white-space: nowrap;
+}
+.chat-pick .sr-btn-flat {
+  min-height: 28px;
+  padding: 0 8px;
+}
+.side-chat {
+  position: absolute;
+  left: var(--space-m);
+  right: var(--space-m);
+  z-index: 24;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-s);
+  padding: var(--space-m);
+  box-sizing: border-box;
+}
+.side-chat-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-s);
+}
+.side-chat-quote {
+  flex: 1;
+  min-width: 0;
+  padding-left: var(--space-m);
+  box-shadow: inset 3px 0 var(--border);
+  color: var(--fg-dim);
+  font-size: 13px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.side-chat-thread {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-m);
+  user-select: text;
+  -webkit-user-select: text;
+}
+.side-chat-user {
+  align-self: flex-end;
+  max-width: 85%;
+  padding: 6px var(--space-m);
+  border-radius: var(--radius-card);
+  background: var(--hover-bg);
+  white-space: pre-wrap;
+}
+.side-chat-input {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-s);
+  padding: 6px 6px 6px var(--space-m);
+  border-radius: var(--radius-card);
+  background: var(--view-bg);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.side-chat-input:focus-within {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.side-chat-input textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 120px;
+  padding: 4px 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 20px;
+  field-sizing: content;
 }
 .chat-head {
   flex: none;
@@ -705,11 +796,6 @@ body.resizing .reader-center {
   padding: 4px 0;
   overflow-x: auto;
   overflow-y: hidden;
-}
-/* macOS stretches the text cursor to the height of what's under it, which over a tall formula
-   looks like a stray vertical line. Displayed math keeps the arrow; it can still be selected. */
-.answer .katex-display {
-  cursor: default;
 }
 /* Math breaks only where KaTeX allows, never inside a symbol group. */
 .answer .katex {

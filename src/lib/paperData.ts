@@ -3,8 +3,10 @@ import { DocStore, deleteDoc, newId } from "./docs";
 /** A passage of the paper, as quoted in the chat. */
 export interface Quote {
   text: string;
-  /** Page index, from 0. */
+  /** Page index, from 0. For a passage of the chat, the page being read when it was quoted. */
   page: number;
+  /** A passage of the chat rather than of the paper. */
+  fromChat?: boolean;
 }
 
 export type HighlightColor = "yellow" | "green" | "blue" | "red" | "purple";
