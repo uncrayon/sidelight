@@ -106,7 +106,7 @@ const NESTED_VARS: &[&str] = &[
     "CLAUDE_CODE_MESSAGING_TOKEN",
 ];
 
-fn command(bin: &Path) -> Command {
+pub(super) fn command(bin: &Path) -> Command {
     let mut cmd = Command::new(bin);
     if let Some(path) = child_path(bin) {
         cmd.env("PATH", path);
@@ -148,13 +148,13 @@ pub async fn codex_status() -> CliStatus {
 
 /// Files for one question, removed when dropped. The CLI runs in `work`, an empty folder;
 /// anything else we hand it (the instructions) sits beside that folder, not inside it.
-struct Scratch {
+pub(super) struct Scratch {
     base: PathBuf,
-    work: PathBuf,
+    pub(super) work: PathBuf,
 }
 
 impl Scratch {
-    fn new() -> Result<Scratch, String> {
+    pub(super) fn new() -> Result<Scratch, String> {
         static N: AtomicU64 = AtomicU64::new(0);
         let base = std::env::temp_dir()
             .join("sidelight")
@@ -164,7 +164,7 @@ impl Scratch {
         Ok(Scratch { base, work })
     }
 
-    fn file(&self, name: &str, contents: &str) -> Result<PathBuf, String> {
+    pub(super) fn file(&self, name: &str, contents: &str) -> Result<PathBuf, String> {
         let path = self.base.join(name);
         std::fs::write(&path, contents).map_err(|e| format!("Could not write {name}: {e}"))?;
         Ok(path)
@@ -181,18 +181,47 @@ pub struct Ask<'a> {
     pub system: &'a str,
     pub prompt: &'a str,
     pub model: Option<&'a str>,
+    /// How hard the model thinks: low to max. Checked to be a plain lowercase word.
+    pub effort: Option<&'a str>,
     pub web: bool,
 }
 
 const WEB_TOOLS: &str = "WebSearch,WebFetch";
 
-pub async fn ask_claude(ask: Ask<'_>, emit: &mut (dyn FnMut(ChatEvent) + Send)) -> Result<(), ChatEvent> {
-    let bin = find("claude").await.ok_or_else(|| error("Claude Code isn't installed on this computer.", ErrorKind::Other))?;
-    let scratch = Scratch::new().map_err(|e| error(e, ErrorKind::Other))?;
-    let mut cmd = command(&bin);
-    cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
-        // Nothing from the person's own setup: no MCP servers, hooks, plugins or saved sessions.
-        .args(["--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence"])
+/// Codex features that stay off: no way to run commands, browse, use apps or start other
+/// agents, only the model and web search if allowed. Web search runs through code mode, so
+/// code_mode_host stays on: with the shell off it has no file or process access (checked with
+/// codex-cli 0.177).
+pub(super) const CODEX_OFF: &[&str] = &[
+    "shell_tool",
+    "unified_exec",
+    "multi_agent",
+    "image_generation",
+    "goals",
+    "plugins",
+    "hooks",
+    "apps",
+    "browser_use",
+    "browser_use_external",
+    "in_app_browser",
+    "computer_use",
+    "view_image",
+];
+
+pub(super) async fn find_claude() -> Result<PathBuf, ChatEvent> {
+    find("claude").await.ok_or_else(|| error("Claude Code isn't installed on this computer.", ErrorKind::Other))
+}
+
+/// `claude -p` with nothing from the person's own setup, run in `scratch`. With `live`, it
+/// reads questions as JSON lines and keeps the conversation until its input closes.
+pub(super) fn claude_command(bin: &Path, scratch: &Scratch, ask: &Ask<'_>, live: bool) -> Result<Command, ChatEvent> {
+    let mut cmd = command(bin);
+    cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
+    if live {
+        cmd.args(["--input-format", "stream-json"]);
+    }
+    // No MCP servers, hooks, plugins or saved sessions.
+    cmd.args(["--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence"])
         .args(["--permission-mode", "dontAsk"])
         // From a file: Windows can't pass a multi-line argument to npm's claude.cmd, and
         // cmd.exe caps a command line at 8191 characters.
@@ -206,6 +235,17 @@ pub async fn ask_claude(ask: Ask<'_>, emit: &mut (dyn FnMut(ChatEvent) + Send)) 
     if let Some(m) = ask.model {
         cmd.args(["--model", m]);
     }
+    if let Some(e) = ask.effort {
+        cmd.args(["--effort", e]);
+    }
+    cmd.current_dir(&scratch.work);
+    Ok(cmd)
+}
+
+pub async fn ask_claude(ask: Ask<'_>, emit: &mut (dyn FnMut(ChatEvent) + Send)) -> Result<(), ChatEvent> {
+    let bin = find_claude().await?;
+    let scratch = Scratch::new().map_err(|e| error(e, ErrorKind::Other))?;
+    let cmd = claude_command(&bin, &scratch, &ask, false)?;
     let mut parser = ClaudeStream::default();
     run(cmd, &scratch.work, ask.prompt, |line| parser.feed(line), emit).await?;
     if !parser.finished {
@@ -214,8 +254,12 @@ pub async fn ask_claude(ask: Ask<'_>, emit: &mut (dyn FnMut(ChatEvent) + Send)) 
     Ok(())
 }
 
+pub(super) async fn find_codex() -> Result<PathBuf, ChatEvent> {
+    find("codex").await.ok_or_else(|| error("Codex isn't installed on this computer.", ErrorKind::Other))
+}
+
 pub async fn ask_codex(ask: Ask<'_>, emit: &mut (dyn FnMut(ChatEvent) + Send)) -> Result<(), ChatEvent> {
-    let bin = find("codex").await.ok_or_else(|| error("Codex isn't installed on this computer.", ErrorKind::Other))?;
+    let bin = find_codex().await?;
     let scratch = Scratch::new().map_err(|e| error(e, ErrorKind::Other))?;
     let mut cmd = command(&bin);
     let dir = scratch.work.to_string_lossy().to_string();
@@ -225,28 +269,14 @@ pub async fn ask_codex(ask: Ask<'_>, emit: &mut (dyn FnMut(ChatEvent) + Send)) -
     }
     cmd.args(["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config"])
         .args(["--sandbox", "read-only", "--cd", &dir, "-c", "approval_policy=\"never\""]);
-    // No way to run commands, browse, use apps or start other agents: only the model, and web
-    // search if allowed. Web search runs through code mode, so code_mode_host stays on: with the
-    // shell off it has no file or process access (checked with codex-cli 0.177).
-    for feature in [
-        "shell_tool",
-        "unified_exec",
-        "multi_agent",
-        "image_generation",
-        "goals",
-        "plugins",
-        "hooks",
-        "apps",
-        "browser_use",
-        "browser_use_external",
-        "in_app_browser",
-        "computer_use",
-        "view_image",
-    ] {
+    for feature in CODEX_OFF {
         cmd.args(["--disable", feature]);
     }
     if let Some(m) = ask.model {
         cmd.args(["--model", m]);
+    }
+    if let Some(e) = ask.effort {
+        cmd.args(["-c", &format!("model_reasoning_effort=\"{e}\"")]);
     }
     cmd.arg("-");
     let prompt = format!("{}\n\n{}", ask.system, ask.prompt);

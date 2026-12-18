@@ -6,6 +6,7 @@ import remarkMath from "remark-math";
 import { BookOpen, FileText, Globe, Lightbulb } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import "katex/dist/katex.min.css";
+import { prepareMath } from "../lib/math";
 import { inTauri } from "../lib/platform";
 
 /**
@@ -103,7 +104,7 @@ export const Answer = memo(function Answer({ text, onJump }: { text: string; onJ
   return (
     <div className="answer">
       <Markdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={components}>
-        {linkCitations(text)}
+        {linkCitations(prepareMath(text))}
       </Markdown>
     </div>
   );

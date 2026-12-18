@@ -55,6 +55,9 @@ pub struct Settings {
     /// Chosen model per provider; absent means the provider's own default.
     #[serde(default)]
     pub models: HashMap<String, String>,
+    /// Chosen effort per provider (Claude and Codex); absent means the model's default.
+    #[serde(default)]
+    pub efforts: HashMap<String, String>,
     #[serde(default)]
     pub custom: Vec<CustomProvider>,
     /// Last four characters of each saved key, to show which key is set.
@@ -67,7 +70,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { default_provider: None, models: HashMap::new(), custom: vec![], key_hints: HashMap::new(), web: true }
+        Settings { default_provider: None, models: HashMap::new(), efforts: HashMap::new(), custom: vec![], key_hints: HashMap::new(), web: true }
     }
 }
 

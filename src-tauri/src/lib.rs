@@ -43,8 +43,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             read_pdf,
             ai::ai_overview,
+            ai::ai_end_chat,
             ai::ai_set_default,
             ai::ai_set_model,
+            ai::ai_set_effort,
+            ai::ai_choices,
             ai::ai_set_web,
             ai::ai_set_key,
             ai::ai_remove_key,

@@ -186,6 +186,115 @@ impl CodexStream {
     }
 }
 
+/// One turn's notifications from `codex app-server` (protocol v2). Codex marks each agent
+/// message as working notes ("commentary") or the answer; notes show as the status line.
+#[derive(Default)]
+pub struct AppServerStream {
+    /// Agent message ids, and whether each is a working note.
+    notes: Vec<(String, bool)>,
+    /// The answer's messages in order, as (id, text).
+    answer: Vec<(String, String)>,
+    /// The note being written, for the status line.
+    note: String,
+    /// What has gone out as deltas, to resend everything if a delta was missed.
+    sent: String,
+    pub finished: bool,
+}
+
+impl AppServerStream {
+    pub fn feed(&mut self, v: &Value) -> Vec<ChatEvent> {
+        let p = &v["params"];
+        match v["method"].as_str() {
+            Some(m @ ("item/started" | "item/completed")) => {
+                let done = m == "item/completed";
+                let item = &p["item"];
+                let id = item["id"].as_str().unwrap_or_default();
+                match item["type"].as_str() {
+                    Some("agentMessage") => {
+                        let note = item["phase"] == "commentary";
+                        if !self.notes.iter().any(|(i, _)| i == id) {
+                            self.notes.push((id.to_string(), note));
+                        }
+                        let text = item["text"].as_str().unwrap_or_default();
+                        match (done, note) {
+                            (true, true) if !text.is_empty() => vec![status(truncate(text, 120))],
+                            (true, false) => self.settle(id, text),
+                            _ => {
+                                self.note.clear();
+                                vec![]
+                            }
+                        }
+                    }
+                    Some("reasoning") if !done => vec![status("Thinking…")],
+                    Some("webSearch") => {
+                        let query = item["query"].as_str().unwrap_or_default();
+                        if query.is_empty() {
+                            vec![status("Searching the web…")]
+                        } else {
+                            vec![status(format!("Searching the web: {}", truncate(query, 80)))]
+                        }
+                    }
+                    _ => vec![],
+                }
+            }
+            Some("item/agentMessage/delta") => {
+                let id = p["itemId"].as_str().unwrap_or_default();
+                let delta = p["delta"].as_str().unwrap_or_default();
+                if delta.is_empty() {
+                    return vec![];
+                }
+                if self.notes.iter().any(|(i, note)| i == id && *note) {
+                    self.note.push_str(delta);
+                    return vec![status(truncate(&self.note, 120))];
+                }
+                let earlier = self.answer.iter().any(|(i, t)| i != id && !t.is_empty());
+                let i = self.slot(id);
+                let text = if self.answer[i].1.is_empty() && earlier { format!("\n\n{delta}") } else { delta.to_string() };
+                self.answer[i].1.push_str(delta);
+                self.sent.push_str(&text);
+                vec![ChatEvent::Delta { text }]
+            }
+            Some("turn/completed") => {
+                self.finished = true;
+                match p["turn"]["status"].as_str() {
+                    Some("failed") => vec![codex_error(p["turn"]["error"]["message"].as_str().unwrap_or("The request failed."))],
+                    Some("interrupted") => vec![error("Codex stopped before finishing its answer.", ErrorKind::Other)],
+                    _ => vec![ChatEvent::Done],
+                }
+            }
+            Some("error") if p["willRetry"] == true => vec![status("Retrying…")],
+            Some("error") => {
+                self.finished = true;
+                vec![codex_error(p["error"]["message"].as_str().unwrap_or("The request failed."))]
+            }
+            _ => vec![],
+        }
+    }
+
+    fn slot(&mut self, id: &str) -> usize {
+        match self.answer.iter().position(|(i, _)| i == id) {
+            Some(i) => i,
+            None => {
+                self.answer.push((id.to_string(), String::new()));
+                self.answer.len() - 1
+            }
+        }
+    }
+
+    /// A finished answer message carries its whole text: resend everything if the deltas
+    /// added up to something else.
+    fn settle(&mut self, id: &str, text: &str) -> Vec<ChatEvent> {
+        let i = self.slot(id);
+        self.answer[i].1 = text.to_string();
+        let all = self.answer.iter().map(|(_, t)| t.as_str()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+        if all == self.sent {
+            return vec![];
+        }
+        self.sent = all.clone();
+        vec![ChatEvent::Replace { text: all }]
+    }
+}
+
 pub fn codex_error(message: &str) -> ChatEvent {
     let lower = message.to_lowercase();
     if lower.contains("not logged in") || lower.contains("login") || lower.contains("401") || lower.contains("unauthorized") {
@@ -329,5 +438,79 @@ mod tests {
             events,
             vec![ChatEvent::Status { text: "Thinking…".into() }, ChatEvent::Delta { text: "Hi".into() }, ChatEvent::Done]
         );
+    }
+
+    fn app(s: &mut AppServerStream, lines: &[&str]) -> Vec<ChatEvent> {
+        lines.iter().flat_map(|l| s.feed(&serde_json::from_str::<Value>(l).unwrap())).collect()
+    }
+
+    #[test]
+    fn app_server_shows_notes_as_status_and_streams_the_answer() {
+        let mut s = AppServerStream::default();
+        let events = app(
+            &mut s,
+            &[
+                r#"{"method":"item/started","params":{"item":{"type":"userMessage","id":"u"}}}"#,
+                r#"{"method":"item/started","params":{"item":{"type":"agentMessage","id":"n","phase":"commentary","text":""}}}"#,
+                r#"{"method":"item/agentMessage/delta","params":{"itemId":"n","delta":"Checking the paper"}}"#,
+                r#"{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"n","phase":"commentary","text":"Checking the paper"}}}"#,
+                r#"{"method":"item/started","params":{"item":{"type":"webSearch","id":"w","query":""}}}"#,
+                r#"{"method":"item/completed","params":{"item":{"type":"webSearch","id":"w","query":"pdf.js releases"}}}"#,
+                r#"{"method":"item/started","params":{"item":{"type":"agentMessage","id":"a","phase":"final_answer","text":""}}}"#,
+                r#"{"method":"item/agentMessage/delta","params":{"itemId":"a","delta":"It is "}}"#,
+                r#"{"method":"item/agentMessage/delta","params":{"itemId":"a","delta":"5.0 [p. 2]."}}"#,
+                r#"{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"a","phase":"final_answer","text":"It is 5.0 [p. 2]."}}}"#,
+                r#"{"method":"thread/tokenUsage/updated","params":{}}"#,
+                r#"{"method":"turn/completed","params":{"turn":{"status":"completed","error":null}}}"#,
+            ],
+        );
+        assert_eq!(
+            events,
+            vec![
+                ChatEvent::Status { text: "Checking the paper".into() },
+                ChatEvent::Status { text: "Checking the paper".into() },
+                ChatEvent::Status { text: "Searching the web…".into() },
+                ChatEvent::Status { text: "Searching the web: pdf.js releases".into() },
+                ChatEvent::Delta { text: "It is ".into() },
+                ChatEvent::Delta { text: "5.0 [p. 2].".into() },
+                ChatEvent::Done,
+            ]
+        );
+        assert!(s.finished);
+    }
+
+    #[test]
+    fn app_server_separates_answer_messages_and_repairs_missed_deltas() {
+        let mut s = AppServerStream::default();
+        let events = app(
+            &mut s,
+            &[
+                r#"{"method":"item/agentMessage/delta","params":{"itemId":"a","delta":"First."}}"#,
+                r#"{"method":"item/agentMessage/delta","params":{"itemId":"b","delta":"Sec"}}"#,
+                r#"{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"b","text":"Second."}}}"#,
+            ],
+        );
+        assert_eq!(
+            events,
+            vec![
+                ChatEvent::Delta { text: "First.".into() },
+                ChatEvent::Delta { text: "\n\nSec".into() },
+                ChatEvent::Replace { text: "First.\n\nSecond.".into() },
+            ]
+        );
+    }
+
+    #[test]
+    fn app_server_reports_failures_and_retries() {
+        let mut s = AppServerStream::default();
+        let events = app(
+            &mut s,
+            &[
+                r#"{"method":"error","params":{"error":{"message":"overloaded"},"willRetry":true}}"#,
+                r#"{"method":"turn/completed","params":{"turn":{"status":"failed","error":{"message":"401 Unauthorized"}}}}"#,
+            ],
+        );
+        assert_eq!(events, vec![ChatEvent::Status { text: "Retrying…".into() }, error(CODEX_SIGN_IN, ErrorKind::SignIn)]);
+        assert!(s.finished);
     }
 }

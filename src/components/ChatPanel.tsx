@@ -15,12 +15,12 @@ import {
   MessageSquare,
   Plus,
   Quote as QuoteIcon,
-  Settings,
   Sparkles,
   Square,
   X,
 } from "lucide-react";
-import { ai, pickProvider, providerLabel, type ChatEvent, type ChatTurn, type Overview } from "../lib/ai";
+import { ai, pickerLabel, pickProvider, providerLabel, type ChatEvent, type ChatTurn, type Overview, type Provider } from "../lib/ai";
+import { ModelPicker } from "./ModelPicker";
 import type { PastChat, Quote, SavedAnswer, StoredMsg } from "../lib/paperData";
 import type { LoadedPaper } from "../lib/pdf";
 import { pageTexts, paperContext } from "../lib/paperText";
@@ -42,7 +42,11 @@ interface Props {
   onQuoteChange: (q: Quote | null) => void;
   onOpenSettings: () => void;
   onRecheck: () => void;
+  /** Changes the models overview right away, while the choice is saved. */
+  onOverview: (change: (o: Overview) => Overview) => void;
   onJump: (index: number) => void;
+  /** This chat's id: Claude and Codex keep it open between questions. */
+  chatId: string;
   /** The chat as it was saved, shown when the panel opens. */
   initial: StoredMsg[];
   pastChats: PastChat[];
@@ -88,7 +92,9 @@ export function ChatPanel({
   onQuoteChange,
   onOpenSettings,
   onRecheck,
+  onOverview,
   onJump,
+  chatId,
   initial,
   pastChats,
   onPersist,
@@ -109,6 +115,8 @@ export function ChatPanel({
   const input = useRef<HTMLTextAreaElement>(null);
 
   const provider = pickProvider(overview, providerId);
+  const patchProvider = (id: string, patch: Partial<Provider>) =>
+    onOverview((o) => ({ ...o, providers: o.providers.map((p) => (p.id === id ? { ...p, ...patch } : p)) }));
   const webAllowed = provider?.kind === "claude" || provider?.kind === "codex";
   const useWeb = webAllowed && (web ?? overview?.web ?? true);
   const busy = msgs.some((m) => m.streaming);
@@ -145,7 +153,7 @@ export function ChatPanel({
     if (!provider || !text.trim()) return;
     const prompt = q ? `About this passage on page ${q.page + 1}:\n> ${q.text.replace(/\n/g, "\n> ")}\n\n${text.trim()}` : text.trim();
     const user: Msg = { id: newId(), role: "user", content: text.trim(), prompt, quote: q };
-    const answer: Msg = { id: newId(), role: "assistant", content: "", label: providerLabel(provider), status: "Reading the paper…", streaming: true };
+    const answer: Msg = { id: newId(), role: "assistant", content: "", label: providerLabel(provider) + (provider.effort ? ` · ${provider.effort}` : ""), status: "Reading the paper…", streaming: true };
     setMsgs([...history, user, answer]);
     requestAnimationFrame(() => thread.current && (thread.current.scrollTop = thread.current.scrollHeight));
 
@@ -170,7 +178,7 @@ export function ChatPanel({
       update(answer.id, (m) => ({ ...m, status: `Asking ${provider.name}…` }));
       running.current = answer.id;
       await ai.ask(
-        { id: answer.id, provider: provider.id, web: useWeb, paper: context, messages: turns },
+        { id: answer.id, provider: provider.id, web: useWeb, paper: context, messages: turns, chat: chatId },
         (e) => update(answer.id, (m) => reduce(m, e)),
       );
     } catch (e) {
@@ -199,8 +207,13 @@ export function ChatPanel({
     send(lastUser.content, lastUser.quote ?? null, msgs.slice(0, msgs.lastIndexOf(lastUser)));
   };
 
-  const newChat = () => {
+  const leave = () => {
     stop();
+    ai.endChat(chatId).catch(() => {});
+  };
+
+  const newChat = () => {
+    leave();
     onNewChat();
   };
 
@@ -229,6 +242,7 @@ export function ChatPanel({
                   role="menuitem"
                   onClick={() => {
                     setHistory(false);
+                    leave();
                     onResume(c.id);
                   }}
                 >
@@ -340,17 +354,35 @@ export function ChatPanel({
               {useWeb ? "Paper, then web" : "Paper only"}
             </button>
             <span className="composer-menu-anchor">
-              <button className="sr-btn sr-btn-flat" aria-haspopup="menu" aria-expanded={menu} disabled={!overview} onClick={() => setMenu(!menu)}>
-                {provider ? providerLabel(provider) : "No model"}
+              <button
+                className="sr-btn sr-btn-flat composer-model"
+                aria-haspopup="menu"
+                aria-expanded={menu}
+                disabled={!overview}
+                title={provider ? `${providerLabel(provider)}${provider.effort ? ` · ${provider.effort} effort` : ""}` : undefined}
+                onClick={() => setMenu(!menu)}
+              >
+                <span>{provider ? pickerLabel(provider) : "No model"}</span>
                 <ChevronDown />
               </button>
               {menu && overview && (
-                <ProviderMenu
+                <ModelPicker
                   overview={overview}
-                  selected={provider?.id ?? null}
-                  onPick={(id) => {
+                  provider={provider}
+                  onProvider={(id) => {
                     setProviderId(id);
-                    setMenu(false);
+                    onOverview((o) => ({ ...o, defaultProvider: id }));
+                    ai.setDefault(id).catch(onRecheck);
+                  }}
+                  onModel={(model) => {
+                    if (!provider) return;
+                    patchProvider(provider.id, { model });
+                    ai.setModel(provider.id, model).catch(onRecheck);
+                  }}
+                  onEffort={(effort) => {
+                    if (!provider) return;
+                    patchProvider(provider.id, { effort });
+                    ai.setEffort(provider.id, effort).catch(onRecheck);
                   }}
                   onSettings={() => {
                     setMenu(false);
@@ -535,53 +567,6 @@ function Popup({ className, anchor, onDismiss, children }: { className: string; 
   return (
     <div className={className} role="menu" ref={ref}>
       {children}
-    </div>
-  );
-}
-
-function ProviderMenu({
-  overview,
-  selected,
-  onPick,
-  onSettings,
-  onDismiss,
-}: {
-  overview: Overview;
-  selected: string | null;
-  onPick: (id: string) => void;
-  onSettings: () => void;
-  onDismiss: () => void;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  const dismiss = useRef(onDismiss);
-  dismiss.current = onDismiss;
-  useEffect(() => {
-    const down = (e: PointerEvent) => {
-      const t = e.target as HTMLElement;
-      if (!ref.current?.contains(t) && !t.closest(".composer-menu-anchor")) dismiss.current();
-    };
-    const key = (e: KeyboardEvent) => e.key === "Escape" && dismiss.current();
-    window.addEventListener("pointerdown", down);
-    window.addEventListener("keydown", key);
-    return () => {
-      window.removeEventListener("pointerdown", down);
-      window.removeEventListener("keydown", key);
-    };
-  }, []);
-  const ready = overview.providers.filter((p) => p.state === "ready");
-  return (
-    <div className="menu composer-menu" role="menu" ref={ref}>
-      {ready.map((p) => (
-        <button key={p.id} className="menu-item" role="menuitemradio" aria-checked={p.id === selected} onClick={() => onPick(p.id)}>
-          <span>{providerLabel(p)}</span>
-          {p.id === selected && <Check />}
-        </button>
-      ))}
-      {ready.length > 0 && <div className="menu-sep" />}
-      <button className="menu-item" role="menuitem" onClick={onSettings}>
-        <span>Set up models…</span>
-        <Settings />
-      </button>
     </div>
   );
 }

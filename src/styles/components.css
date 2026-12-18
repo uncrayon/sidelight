@@ -56,6 +56,8 @@
 /* Sidebar */
 .sr-sidebar { display: flex; flex-direction: column; width: var(--sidebar-width); background: var(--sidebar-bg); color: var(--fg); box-shadow: inset -1px 0 var(--shade); }
 .sr-sidebar-scroll { flex: 1; overflow: auto; padding: var(--space-s); display: flex; flex-direction: column; gap: 2px; }
+/* Rows keep their height in a long list instead of shrinking into each other. */
+.sr-sidebar-scroll > * { flex: none; }
 .sr-group-label { padding: var(--space-m) var(--space-m) var(--space-xs); font-size: 12px; line-height: 16px; font-weight: 700; color: var(--fg-dim); }
 
 /* Thumbnail */

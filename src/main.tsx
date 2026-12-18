@@ -10,6 +10,9 @@ import "./styles/tokens.css";
 import "./styles/components.css";
 import "./styles/app.css";
 import App from "./App";
+import { restorePaneWidths } from "./components/PaneResizer";
+
+restorePaneWidths();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

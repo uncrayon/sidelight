@@ -16,7 +16,19 @@ export interface Provider {
   state: ProviderState;
   version: string | null;
   model: string | null;
+  /** How hard Claude or Codex thinks; null for the model's default. */
+  effort: string | null;
   keyHint: string | null;
+}
+
+/** A model to pick in the chat, with the effort levels it takes (none for APIs). */
+export interface ModelChoice {
+  id: string;
+  label: string;
+  description: string;
+  efforts: string[];
+  defaultEffort: string | null;
+  isDefault: boolean;
 }
 
 export interface Overview {
@@ -53,6 +65,12 @@ export function pickProvider(o: Overview | null, preferred?: string | null): Pro
   );
 }
 
+/** The composer's short label: "Codex", "Claude · opus · high", "OpenRouter · deepseek/deepseek-r1" */
+export function pickerLabel(p: Provider): string {
+  const name = p.kind === "claude" ? "Claude" : p.kind === "codex" ? "Codex" : p.name;
+  return [name, p.model ?? (p.kind === "api" ? "choose a model" : null), p.effort].filter(Boolean).join(" · ");
+}
+
 /** "Claude · your plan", "OpenRouter · deepseek/deepseek-r1" */
 export function providerLabel(p: Provider): string {
   if (p.kind === "claude") return `Claude${p.model ? ` ${p.model}` : ""} · your plan`;
@@ -64,10 +82,12 @@ export function providerLabel(p: Provider): string {
 const mocked = () => !inTauri() && new URLSearchParams(location.search).has("mockai");
 
 const call = <T>(cmd: string, args?: Record<string, unknown>) => {
-  if (import.meta.env.DEV && mocked()) return import("../dev/mockAi").then((m) => m.mockCall(cmd) as T);
+  if (import.meta.env.DEV && mocked()) return import("../dev/mockAi").then((m) => m.mockCall(cmd, args) as T);
   if (!inTauri()) return Promise.reject(new Error("Models are available in the desktop app."));
   return invoke<T>(cmd, args);
 };
+
+const choiceCache = new Map<string, Promise<ModelChoice[]>>();
 
 export const ai = {
   overview: () => call<Overview>("ai_overview"),
@@ -79,6 +99,19 @@ export const ai = {
   addCustom: (name: string, baseUrl: string, key: string | null) => call<string>("ai_add_custom", { name, baseUrl, key }),
   removeCustom: (provider: string) => call<void>("ai_remove_custom", { provider }),
   models: (provider: string) => call<string[]>("ai_models", { provider }),
+  setEffort: (provider: string, effort: string | null) => call<void>("ai_set_effort", { provider, effort }),
+  /** The chat picker's models. Listing Codex's starts its app, so each provider is asked once. */
+  choices: (provider: string) => {
+    let got = choiceCache.get(provider);
+    if (!got) {
+      got = call<ModelChoice[]>("ai_choices", { provider }).then((c) => c ?? []);
+      got.catch(() => choiceCache.delete(provider));
+      choiceCache.set(provider, got);
+    }
+    return got;
+  },
+  /** Closes the chat's open Claude or Codex process, when the reader leaves that chat. */
+  endChat: (chat: string) => call<void>("ai_end_chat", { chat }),
   cancel: (id: string) => {
     if (import.meta.env.DEV && mocked()) return import("../dev/mockAi").then((m) => m.mockCancel(id));
     return call<void>("ai_cancel", { id });
@@ -86,7 +119,16 @@ export const ai = {
 
   /** Streams the answer through onEvent; resolves when it ends or is stopped. */
   ask(
-    request: { id: string; provider: string; web: boolean; paper: PaperContext; messages: ChatTurn[]; mode?: "chat" | "cards" },
+    request: {
+      id: string;
+      provider: string;
+      web: boolean;
+      paper: PaperContext;
+      messages: ChatTurn[];
+      mode?: "chat" | "cards";
+      /** The chat this belongs to: Claude and Codex keep it open between questions. */
+      chat?: string;
+    },
     onEvent: (e: ChatEvent) => void,
   ): Promise<void> {
     if (import.meta.env.DEV && mocked()) return import("../dev/mockAi").then((m) => m.mockAsk(onEvent, request.mode ?? "chat", request.id));

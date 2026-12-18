@@ -6,11 +6,11 @@ const overview: Overview = {
   defaultProvider: "codex",
   web: true,
   providers: [
-    { id: "claude", name: "Claude", kind: "claude", baseUrl: null, keyUrl: null, needsKey: false, custom: false, maxPaperChars: 600000, state: "signedOut", version: "2.1.348", model: null, keyHint: null },
-    { id: "codex", name: "Codex", kind: "codex", baseUrl: null, keyUrl: null, needsKey: false, custom: false, maxPaperChars: 600000, state: "ready", version: "0.177.4", model: null, keyHint: null },
-    { id: "aistudio", name: "Google AI Studio", kind: "api", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", keyUrl: "https://aistudio.google.com/apikey", needsKey: true, custom: false, maxPaperChars: 600000, state: "noKey", version: null, model: null, keyHint: null },
-    { id: "openrouter", name: "OpenRouter", kind: "api", baseUrl: "https://openrouter.ai/api/v1", keyUrl: "https://openrouter.ai/settings/keys", needsKey: true, custom: false, maxPaperChars: 200000, state: "ready", version: null, model: "deepseek/deepseek-r1", keyHint: "…f3a9" },
-    { id: "deepseek", name: "DeepSeek", kind: "api", baseUrl: "https://api.deepseek.com", keyUrl: "https://platform.deepseek.com/api_keys", needsKey: true, custom: false, maxPaperChars: 200000, state: "noKey", version: null, model: null, keyHint: null },
+    { id: "claude", name: "Claude", kind: "claude", baseUrl: null, keyUrl: null, needsKey: false, custom: false, maxPaperChars: 600000, state: "signedOut", version: "2.1.348", model: null, effort: null, keyHint: null },
+    { id: "codex", name: "Codex", kind: "codex", baseUrl: null, keyUrl: null, needsKey: false, custom: false, maxPaperChars: 600000, state: "ready", version: "0.177.4", model: null, effort: null, keyHint: null },
+    { id: "aistudio", name: "Google AI Studio", kind: "api", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", keyUrl: "https://aistudio.google.com/apikey", needsKey: true, custom: false, maxPaperChars: 600000, state: "noKey", version: null, model: null, effort: null, keyHint: null },
+    { id: "openrouter", name: "OpenRouter", kind: "api", baseUrl: "https://openrouter.ai/api/v1", keyUrl: "https://openrouter.ai/settings/keys", needsKey: true, custom: false, maxPaperChars: 200000, state: "ready", version: null, model: "deepseek/deepseek-r1", effort: null, keyHint: "…f3a9" },
+    { id: "deepseek", name: "DeepSeek", kind: "api", baseUrl: "https://api.deepseek.com", keyUrl: "https://platform.deepseek.com/api_keys", needsKey: true, custom: false, maxPaperChars: 200000, state: "noKey", version: null, model: null, effort: null, keyHint: null },
   ],
 };
 
@@ -21,10 +21,28 @@ const ANSWER = `The paper proves that the Songling system has **exactly four** l
 $$\\dot x = \\lambda x - y - 10x^2 + (5+\\delta)xy + y^2,\\qquad \\dot y = x + x^2 + (-25 + 8\\varepsilon - 9\\delta)xy$$
 for small $\\varepsilon$ [p. 3].
 
-Later work cites it as settling the case [web: Wikipedia](https://en.wikipedia.org/wiki/Hilbert%27s_sixteenth_problem) and builds on it [lit: Galias 2023](https://doi.org/10.1016/j.amc.2021.126691).`;
+Later work cites it as settling the case [web: Wikipedia](https://en.wikipedia.org/wiki/Hilbert%27s_sixteenth_problem) and builds on it [lit: Galias 2023](https://doi.org/10.1016/j.amc.2021.126691).
 
-export function mockCall(cmd: string): unknown {
+Math the way models write it: the operator
+\\[
+M_b = \\frac{|0\\rangle\\langle 0| + (-1)^b |0\\rangle\\langle 1|}{\\sqrt{2}},
+\\]
+so \\(M_0^\\dagger M_0 + M_1^\\dagger M_1 = I\\) [p. 5].
+
+| Outcome | Resulting state |
+|---|---|
+| $b=0\\ (+)$ | $\\displaystyle\\sum_x\\alpha_x|x\\rangle$ |
+| $b=1\\ (-)$ | $\\displaystyle\\sum_x(-1)^{f(x)}\\alpha_x|x\\rangle$ |`;
+
+const CODEX_MODELS = [
+  { id: "gpt-6.3-astra", label: "GPT-6.3-Astra", description: "Latest frontier model", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium", isDefault: true },
+  { id: "gpt-6-luna", label: "GPT-6-Luna", description: "Faster and lighter", efforts: ["low", "medium", "high"], defaultEffort: "medium", isDefault: false },
+];
+
+export function mockCall(cmd: string, args?: Record<string, unknown>): unknown {
   if (cmd === "ai_overview") return structuredClone(overview);
+  if (cmd === "ai_choices" && args?.provider === "codex") return CODEX_MODELS;
+  if (cmd === "ai_choices") return ["deepseek/deepseek-r1", "google/gemini-2.5-flash", "meta-llama/llama-4-maverick:free"].map((id) => ({ id, label: id, description: "", efforts: [], defaultEffort: null, isDefault: false }));
   if (cmd === "ai_models") return ["deepseek/deepseek-r1", "google/gemini-2.5-flash", "meta-llama/llama-4-maverick:free"];
   return null;
 }

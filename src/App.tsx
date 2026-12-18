@@ -350,6 +350,7 @@ export default function App() {
       setOverview({ providers: [], defaultProvider: null, web: true });
     }
   }, []);
+  const changeOverview = useCallback((change: (o: Overview) => Overview) => setOverview((o) => o && change(o)), []);
   // Look for a new version once at launch. Offline or no release yet: say nothing.
   useEffect(() => {
     findUpdate().then(setUpdate, () => {});
@@ -544,6 +545,7 @@ export default function App() {
             onChatOpen={openChat}
             overview={overview}
             onRecheck={refreshOverview}
+            onOverview={changeOverview}
             onOpenSettings={openSettings}
             onReview={startReview}
             onOpenLink={openLink}

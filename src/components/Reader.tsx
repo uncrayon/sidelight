@@ -14,6 +14,7 @@ import { CardEditor, type EditorRequest } from "./CardEditor";
 import { CardsView } from "./CardsView";
 import { ChatPanel } from "./ChatPanel";
 import { NotesView } from "./NotesView";
+import { PaneResizer } from "./PaneResizer";
 import { SelectionMenu } from "./SelectionMenu";
 import { Sidebar, type SidebarView } from "./Sidebar";
 import { Viewer, type Jump, type LinkHandlers, type Zoom } from "./Viewer";
@@ -44,6 +45,7 @@ interface Props {
   onChatOpen: () => void;
   overview: Overview | null;
   onRecheck: () => void;
+  onOverview: (change: (o: Overview) => Overview) => void;
   onOpenSettings: () => void;
   onReview: (paperId: string) => void;
   onOpenLink: (input: string) => void;
@@ -345,6 +347,7 @@ export function Reader(p: Props) {
           }
         />
       )}
+      {p.sidebarOpen && <PaneResizer pane="sidebar" />}
 
       <div className="reader-center">
         {searchOpen && (
@@ -425,10 +428,12 @@ export function Reader(p: Props) {
         />
       )}
 
+      {p.chatOpen && <PaneResizer pane="chat" />}
       {p.chatOpen &&
         (ready ? (
           <ChatPanel
             key={doc.chatId}
+            chatId={doc.chatId}
             paper={tab.paper}
             current={tab.view.current}
             overview={p.overview}
@@ -436,6 +441,7 @@ export function Reader(p: Props) {
             onQuoteChange={setQuote}
             onOpenSettings={p.onOpenSettings}
             onRecheck={p.onRecheck}
+            onOverview={p.onOverview}
             onJump={jumpTo}
             initial={doc.chat}
             pastChats={doc.pastChats}

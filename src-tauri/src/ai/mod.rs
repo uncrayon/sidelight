@@ -3,12 +3,13 @@
 mod api;
 mod cli;
 mod events;
+mod live;
 mod prompt;
 mod providers;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -22,13 +23,15 @@ pub struct AiState {
     path: PathBuf,
     settings: Mutex<Settings>,
     running: Mutex<HashMap<String, tokio::task::AbortHandle>>,
+    /// Claude and Codex chats that keep their process open between questions.
+    chats: Arc<live::Chats>,
 }
 
 impl AiState {
     pub fn new(config_dir: PathBuf) -> AiState {
         let path = config_dir.join("ai.json");
         let settings = Settings::load(&path);
-        AiState { path, settings: Mutex::new(settings), running: Mutex::new(HashMap::new()) }
+        AiState { path, settings: Mutex::new(settings), running: Mutex::new(HashMap::new()), chats: Arc::default() }
     }
 
     fn update<T>(&self, f: impl FnOnce(&mut Settings) -> T) -> Result<T, String> {
@@ -56,6 +59,7 @@ pub struct ProviderView {
     state: &'static str,
     version: Option<String>,
     model: Option<String>,
+    effort: Option<String>,
     key_hint: Option<String>,
 }
 
@@ -93,7 +97,7 @@ pub async fn ai_overview(state: State<'_, AiState>) -> Result<Overview, String> 
                 Kind::Api if p.needs_key && key_hint.is_none() => ("noKey", None),
                 Kind::Api => ("ready", None),
             };
-            ProviderView { model: s.models.get(&p.id).cloned(), key_hint, state, version, provider: p }
+            ProviderView { model: s.models.get(&p.id).cloned(), effort: s.efforts.get(&p.id).cloned(), key_hint, state, version, provider: p }
         })
         .collect();
     Ok(Overview { providers, default_provider: s.default_provider.clone(), web: s.web })
@@ -114,6 +118,82 @@ pub fn ai_set_model(state: State<'_, AiState>, provider: String, model: Option<S
             s.models.remove(&provider);
         }
     })
+}
+
+/// Sets how hard Claude or Codex thinks, or None for the model's default.
+#[tauri::command]
+pub fn ai_set_effort(state: State<'_, AiState>, provider: String, effort: Option<String>) -> Result<(), String> {
+    let effort = effort.map(|e| e.trim().to_string()).filter(|e| !e.is_empty());
+    if effort.as_ref().is_some_and(|e| e.len() > 16 || !e.chars().all(|c| c.is_ascii_lowercase())) {
+        return Err("Unknown effort level.".into());
+    }
+    state.update(|s| match effort {
+        Some(e) => {
+            s.efforts.insert(provider, e);
+        }
+        None => {
+            s.efforts.remove(&provider);
+        }
+    })
+}
+
+/// A model to choose in the chat, with the effort levels it takes.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelChoice {
+    id: String,
+    label: String,
+    description: String,
+    /// Effort levels, lowest first; empty when the model has no such setting here.
+    efforts: Vec<String>,
+    default_effort: Option<String>,
+    /// The model used when none is chosen.
+    is_default: bool,
+}
+
+/// Models for the chat's picker. Claude takes aliases for its latest models; Codex lists the
+/// models the person's plan offers; an API lists what it serves.
+#[tauri::command]
+pub async fn ai_choices(state: State<'_, AiState>, provider: String) -> Result<Vec<ModelChoice>, String> {
+    let p = state.snapshot().provider(&provider).ok_or("Unknown provider.")?;
+    let levels = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let choice = |id: &str, label: &str, description: &str| ModelChoice {
+        id: id.into(),
+        label: label.into(),
+        description: description.into(),
+        efforts: levels(&["low", "medium", "high", "xhigh", "max"]),
+        default_effort: None,
+        is_default: false,
+    };
+    match p.kind {
+        Kind::Claude => Ok(vec![
+            choice("fable", "Fable", "Most capable, for the hardest questions"),
+            choice("opus", "Opus", "Deep reasoning at a lower cost"),
+            choice("sonnet", "Sonnet", "Fast and capable"),
+            choice("haiku", "Haiku", "Fastest, for quick lookups"),
+        ]),
+        Kind::Codex => Ok(live::codex_models()
+            .await
+            .into_iter()
+            .map(|m| ModelChoice {
+                id: m.id,
+                label: m.label,
+                description: m.description,
+                efforts: m.efforts,
+                default_effort: m.default_effort,
+                is_default: m.is_default,
+            })
+            .collect()),
+        Kind::Api => {
+            let id = p.id.clone();
+            let key = blocking(move || providers::get_key(&id)).await?;
+            let models = api::models(p.base_url.as_deref().unwrap_or_default(), key.as_deref()).await?;
+            Ok(models
+                .into_iter()
+                .map(|m| ModelChoice { label: m.clone(), id: m, description: String::new(), efforts: vec![], default_effort: None, is_default: false })
+                .collect())
+        }
+    }
 }
 
 #[tauri::command]
@@ -213,6 +293,10 @@ pub struct AskRequest {
     /// What the answer is for: a chat reply, or flashcards as JSON.
     #[serde(default)]
     mode: Mode,
+    /// The chat this question belongs to. With one, Claude and Codex keep the chat open
+    /// between questions.
+    #[serde(default)]
+    chat: Option<String>,
 }
 
 #[derive(Deserialize, Default, Clone, Copy, PartialEq)]
@@ -239,13 +323,37 @@ impl Emitter {
     }
 }
 
-async fn answer(p: Provider, model: Option<String>, req: AskRequest, emit: &mut (dyn FnMut(ChatEvent) + Send)) -> Result<(), ChatEvent> {
+#[allow(clippy::too_many_arguments)]
+async fn answer(
+    chats: Arc<live::Chats>,
+    p: Provider,
+    model: Option<String>,
+    effort: Option<String>,
+    req: AskRequest,
+    emit: &mut (dyn FnMut(ChatEvent) + Send),
+) -> Result<(), ChatEvent> {
     match p.kind {
         Kind::Claude | Kind::Codex => {
             let web = req.web && req.mode == Mode::Chat;
             let system = if req.mode == Mode::Cards { prompt::cards_system() } else { prompt::system(web) };
+            if let (Mode::Chat, Some(chat)) = (req.mode, req.chat.as_deref()) {
+                let cli = if p.kind == Kind::Claude { live::Cli::Claude } else { live::Cli::Codex };
+                let q = live::Question {
+                    cli,
+                    chat,
+                    system: &system,
+                    paper: &req.paper,
+                    messages: &req.messages,
+                    model: model.as_deref(),
+                    effort: effort.as_deref(),
+                    web,
+                };
+                if live::ask(&chats, q, emit).await? {
+                    return Ok(());
+                }
+            }
             let prompt = prompt::transcript(&req.paper, &req.messages);
-            let ask = cli::Ask { system: &system, prompt: &prompt, model: model.as_deref(), web };
+            let ask = cli::Ask { system: &system, prompt: &prompt, model: model.as_deref(), effort: effort.as_deref(), web };
             if p.kind == Kind::Claude { cli::ask_claude(ask, emit).await } else { cli::ask_codex(ask, emit).await }
         }
         Kind::Api => {
@@ -270,10 +378,12 @@ pub async fn ai_ask(state: State<'_, AiState>, request: AskRequest, on_event: Ch
     let s = state.snapshot();
     let provider = s.provider(&request.provider).ok_or("Unknown provider.")?;
     let model = s.models.get(&provider.id).cloned();
+    let effort = s.efforts.get(&provider.id).cloned();
     let id = request.id.clone();
+    let chats = state.chats.clone();
     let task = tokio::spawn(async move {
         let mut emitter = Emitter { channel: on_event, ended: false };
-        let result = answer(provider, model, request, &mut |e| emitter.send(e)).await;
+        let result = answer(chats, provider, model, effort, request, &mut |e| emitter.send(e)).await;
         match result {
             Err(e) => emitter.send(e),
             Ok(()) => emitter.send(ChatEvent::Done),
@@ -291,4 +401,10 @@ pub fn ai_cancel(state: State<'_, AiState>, id: String) {
     if let Some(handle) = state.running.lock().unwrap().remove(&id) {
         handle.abort();
     }
+}
+
+/// Closes a chat's open Claude or Codex process, when the chat is left for another.
+#[tauri::command]
+pub fn ai_end_chat(state: State<'_, AiState>, chat: String) {
+    state.chats.end(&chat);
 }

@@ -364,8 +364,55 @@ textarea,
   padding: var(--space-m);
 }
 
+/* Drag handles on the side panes' inner edges */
+.pane-resizer {
+  flex: none;
+  position: relative;
+  z-index: 6;
+  width: 0;
+  outline: none;
+  cursor: col-resize;
+  touch-action: none;
+}
+.pane-resizer::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+}
+.pane-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -1px;
+  width: 2px;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity 120ms ease 80ms;
+}
+.pane-resizer:hover::after,
+.pane-resizer:focus-visible::after,
+body.resizing .pane-resizer::after {
+  opacity: 1;
+}
+/* While dragging, the pointer stays a resize arrow and nothing gets selected. */
+body.resizing {
+  cursor: col-resize;
+  user-select: none;
+  -webkit-user-select: none;
+}
+body.resizing .reader-center {
+  pointer-events: none;
+}
+
 /* Narrow windows: side panes float over the paper */
 @media (max-width: 1100px) {
+  .pane-resizer[data-pane="chat"] {
+    display: none;
+  }
   .reader > .sr-chat {
     position: absolute;
     top: 0;
@@ -376,6 +423,9 @@ textarea,
   }
 }
 @media (max-width: 900px) {
+  .pane-resizer[data-pane="sidebar"] {
+    display: none;
+  }
   .reader > .sr-sidebar {
     position: absolute;
     top: 0;
@@ -457,6 +507,113 @@ textarea,
   bottom: calc(100% + 4px);
   left: 0;
   right: auto;
+}
+/* The composer's model button: one line, shortened when the chat is narrow. Its picker spans
+   the composer, so it stays inside the chat however far right the button sits. */
+.sr-composer {
+  position: relative;
+}
+.composer-menu-anchor {
+  min-width: 0;
+}
+.sr-composer .composer-menu-anchor {
+  position: static;
+}
+.sr-composer-bar .sr-btn-flat {
+  white-space: nowrap;
+}
+.composer-model {
+  max-width: 100%;
+}
+.composer-model > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.menu.model-picker {
+  left: 0;
+  right: 0;
+  min-width: 0;
+  max-height: min(70vh, 600px);
+  overflow-y: auto;
+}
+.picker-models {
+  display: flex;
+  flex-direction: column;
+}
+.picker-head {
+  padding: var(--space-xs) var(--space-m) 2px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--fg-dim);
+}
+.picker-item {
+  min-height: 40px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+.picker-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  text-align: left;
+}
+.picker-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.picker-text small {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  color: var(--fg-dim);
+}
+.picker-note {
+  display: flex;
+  align-items: center;
+  gap: var(--space-s);
+  padding: var(--space-xs) var(--space-m);
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+.picker-note .lucide {
+  width: 14px;
+  height: 14px;
+}
+.picker-filter {
+  display: flex;
+  align-items: center;
+  gap: var(--space-s);
+  margin: 2px var(--space-xs) var(--space-xs);
+  padding: 0 var(--space-s);
+  border-radius: var(--radius-s);
+  background: var(--hover-bg);
+}
+.picker-filter .lucide {
+  width: 14px;
+  height: 14px;
+  color: var(--fg-dim);
+}
+.picker-filter input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.picker-efforts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  padding: 2px var(--space-m) var(--space-xs);
+}
+.picker-efforts .sr-btn[aria-pressed="true"] {
+  background: var(--accent-bg);
+  color: var(--on-accent);
 }
 .menu-item[aria-checked="true"] {
   font-weight: 700;
@@ -544,8 +701,19 @@ textarea,
 }
 .answer .katex-display {
   margin: var(--space-s) 0;
+  /* Room above and below so tall fractions and superscripts aren't clipped by the scroll box. */
+  padding: 4px 0;
   overflow-x: auto;
   overflow-y: hidden;
+}
+/* macOS stretches the text cursor to the height of what's under it, which over a tall formula
+   looks like a stray vertical line. Displayed math keeps the arrow; it can still be selected. */
+.answer .katex-display {
+  cursor: default;
+}
+/* Math breaks only where KaTeX allows, never inside a symbol group. */
+.answer .katex {
+  overflow-wrap: normal;
 }
 .answer .sr-cite {
   vertical-align: 1px;
