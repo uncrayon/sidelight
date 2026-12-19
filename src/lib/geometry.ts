@@ -38,7 +38,7 @@ export function rangeRects(range: Range, viewer: HTMLElement): Rect[] {
   const out: Rect[] = [];
   for (const page of viewer.querySelectorAll<HTMLElement>(".pdf-page")) {
     if (!range.intersectsNode(page)) continue;
-    const layer = page.querySelector(".textLayer");
+    const layer = page.querySelector(".textLayer, .epub-text");
     if (!layer) continue;
     const box = page.getBoundingClientRect();
     const raw: DOMRect[] = [];
@@ -315,6 +315,33 @@ export async function textUnder(doc: PDFDocumentProxy, page: number, box: Box): 
       return words.reduce((a, b) => (Math.abs(middle(b) - centre) < Math.abs(middle(a) - centre) ? b : a))[0];
     });
   return parts.join(" ").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * The text inside a box the reader drew, `box` in fractions of the page: the words whose middles
+ * fall in it, a line break between lines.
+ */
+export async function textInArea(doc: PDFDocumentProxy, page: number, box: Box): Promise<string> {
+  const pt = await pageText(doc, page);
+  const [bx, by, bw, bh] = [box.x * pt.width, box.y * pt.height, box.w * pt.width, box.h * pt.height];
+  const items = pt.items
+    .filter((i) => i.flat && i.str.trim() && i.y + i.h / 2 >= by && i.y + i.h / 2 <= by + bh && i.x < bx + bw && i.x + i.w > bx)
+    .sort((a, b) => a.y - b.y || a.x - b.x);
+  let out = "";
+  let lastY: number | null = null;
+  for (const i of items) {
+    const per = i.str.length ? i.w / i.str.length : 0;
+    const words = [...i.str.matchAll(/\S+/g)].filter((m) => {
+      const middle = i.x + ((m.index ?? 0) + m[0].length / 2) * per;
+      return middle >= bx && middle <= bx + bw;
+    });
+    if (!words.length) continue;
+    if (lastY !== null) out += Math.abs(i.y - lastY) > i.h / 2 ? "\n" : " ";
+    out += words.map((m) => m[0]).join(" ");
+    lastY = i.y;
+  }
+  // Math fonts map brackets and the like to control characters.
+  return out.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").replace(/[ \t]+/g, " ").trim();
 }
 
 /**

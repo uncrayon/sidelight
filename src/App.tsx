@@ -18,11 +18,11 @@ import { ai, type Overview } from "./lib/ai";
 import { cardsStore, deleteCardsOf } from "./lib/cards";
 import { SAVE_ERROR, flushAll, useDoc } from "./lib/docs";
 import { ankiText, saveExport } from "./lib/exporting";
-import { pickPdf, readPdfPath, type PickedFile } from "./lib/files";
+import { OPENABLE, pickDocument, readDocumentPath, type PickedFile } from "./lib/files";
 import { fingerprint } from "./lib/hash";
 import { fetchPaper, findBySource, findPaper, forgetPaper, library, savePaper, type PaperEntry, type PaperSource } from "./lib/library";
 import { forgetPaperDoc, paperDoc } from "./lib/paperData";
-import { loadOutline, loadPaper, pageLabel, renderCover } from "./lib/pdf";
+import { closeDocument, coverOf, openDocument, outlineOf, pageLabel } from "./lib/document";
 import { detectPlatform, inTauri } from "./lib/platform";
 import { findUpdate, type Update } from "./lib/updates";
 
@@ -33,6 +33,7 @@ function describeError(e: unknown): string {
   const name = (e as { name?: string })?.name;
   if (name === "PasswordException") return "This PDF is protected with a password, which Sidelight can't open yet.";
   if (name === "InvalidPDFException") return "This file is damaged or isn't a PDF.";
+  if (e instanceof DOMException && e.name === "InvalidStateError") return "This EPUB is damaged: part of it can't be unpacked.";
   if (typeof e === "string") return e;
   return (e as Error)?.message || "Something went wrong while opening the file.";
 }
@@ -61,6 +62,8 @@ export default function App() {
   const [sidebarView, setSidebarView] = useState<SidebarView>("pages");
   const [chatOpen, setChatOpen] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
+  // Drags on the page draw a box to ask about; it ends after one box, or on leaving the paper.
+  const [areaMode, setAreaMode] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [review, setReview] = useState<{ paperId: string | null } | null>(null);
   const [removing, setRemoving] = useState<PaperEntry | null>(null);
@@ -77,6 +80,7 @@ export default function App() {
   tabsRef.current = tabs;
   const activeRef = useRef(active);
   activeRef.current = active;
+  useEffect(() => setAreaMode(false), [active]);
 
   const activeTab = tabs.find((t) => t.id === active) ?? null;
 
@@ -122,7 +126,7 @@ export default function App() {
       }
       await library.loaded;
       const entry = findPaper(id);
-      const loaded = await loadPaper(file.data, file.name);
+      const loaded = await openDocument(file.data, file.name, id, (done) => setBusy((b) => (b ? `Laying out pages… ${Math.round(done * 100)}%` : b)));
       const paper = { ...loaded, title: file.title || entry?.title || loaded.title };
       savePaper({ id, title: paper.title ?? file.name, fileName: file.name, pages: paper.sizes.length, source: file.source, openedAt: Date.now() });
       const start = Math.min(file.start ?? entry?.lastPage ?? 0, paper.sizes.length - 1);
@@ -130,10 +134,10 @@ export default function App() {
       setTabs((ts) => [...ts, { id, paper, outline: null, view }]);
       setActive(id);
       setLibError(null);
-      loadOutline(paper.doc)
+      outlineOf(paper)
         .then((outline) => patchTab(id, { outline }))
         .catch(() => patchTab(id, { outline: [] }));
-      if (!entry?.cover) renderCover(paper.doc).then((cover) => savePaper({ id, cover }), () => {});
+      if (!entry?.cover) coverOf(paper).then((cover) => savePaper({ id, cover }), () => {});
       return id;
     },
     [patchTab, patchView],
@@ -155,14 +159,14 @@ export default function App() {
   );
 
   const openPath = useCallback(
-    (path: string) => run("Opening…", async () => openData({ ...(await readPdfPath(path)), source: { kind: "file", path } })),
+    (path: string) => run("Opening…", async () => openData({ ...(await readDocumentPath(path)), source: { kind: "file", path } })),
     [run, openData],
   );
 
   const pickAndOpen = useCallback(
     () =>
       run("Opening…", async () => {
-        const file = await pickPdf();
+        const file = await pickDocument();
         if (file) await openData({ ...file, source: { kind: "file", path: file.path ?? "" } });
       }),
     [run, openData],
@@ -185,7 +189,7 @@ export default function App() {
           fail(got.message, { page: got.page });
           return;
         }
-        const file = await readPdfPath(got.path);
+        const file = await readDocumentPath(got.path);
         await openData({ ...file, title: got.title, source: { kind: got.kind, ref: got.reference, url: got.url, path: got.path } });
       }),
     [run, fail, openData],
@@ -206,19 +210,19 @@ export default function App() {
           if (s.kind === "file") {
             if (!s.path) throw new Error(`Open “${entry.fileName}” again from your computer.`);
             try {
-              file = await readPdfPath(s.path);
+              file = await readDocumentPath(s.path);
             } catch {
               throw new Error(`Couldn't find “${entry.fileName}”. It may have been moved or deleted.`);
             }
           } else if (s.path && inTauri()) {
             try {
-              file = await readPdfPath(s.path);
+              file = await readDocumentPath(s.path);
             } catch {
               // The downloaded copy is gone: download it again.
               const existing = findBySource(s.kind, s.ref);
               const got = await fetchPaper(s.ref);
               if (got.status === "notFound") throw new Error(got.message);
-              file = await readPdfPath(got.path);
+              file = await readDocumentPath(got.path);
               if (existing) savePaper({ id: existing.id, source: { ...s, path: got.path } });
             }
           } else {
@@ -237,7 +241,7 @@ export default function App() {
   const locate = useCallback(
     (entry: PaperEntry) =>
       run("Opening…", async () => {
-        const file = await pickPdf();
+        const file = await pickDocument();
         if (!file) return;
         await openData({ ...file, source: { kind: "file", path: file.path ?? "" }, title: entry.title });
       }),
@@ -249,7 +253,7 @@ export default function App() {
     const i = list.findIndex((t) => t.id === id);
     if (i < 0) return;
     paperDoc(id).flush();
-    list[i].paper.doc.loadingTask.destroy();
+    closeDocument(list[i].paper);
     setTabs((ts) => ts.filter((t) => t.id !== id));
     if (activeRef.current === id) setActive((list[i + 1] ?? list[i - 1])?.id ?? null);
   }, []);
@@ -321,6 +325,11 @@ export default function App() {
       import("./dev/askProbe").then(({ runAskProbe }) =>
         runAskProbe(askProbe, import.meta.env.VITE_ASK_PROVIDER, import.meta.env.VITE_ASK_Q || "In two sentences, what does this paper show? Cite pages."),
       );
+      return;
+    }
+    if (import.meta.env.VITE_DICTATE) {
+      devOpened = true;
+      import("./dev/dictateProbe").then(({ runDictateProbe }) => runDictateProbe(Number(import.meta.env.VITE_DICTATE) || 6));
       return;
     }
     const bench = import.meta.env.VITE_BENCH as string | undefined;
@@ -402,10 +411,10 @@ export default function App() {
         else if (p.type === "leave") setDragging(false);
         else if (p.type === "drop") {
           setDragging(false);
-          const pdfs = p.paths.filter((x) => /\.pdf$/i.test(x));
-          if (!pdfs.length) fail("Only PDF files can be opened.");
+          const files = p.paths.filter((x) => OPENABLE.test(x));
+          if (!files.length) fail("Only PDF and EPUB files can be opened.");
           (async () => {
-            for (const path of pdfs) await openPath(path);
+            for (const path of files) await openPath(path);
           })();
         }
       })
@@ -429,8 +438,8 @@ export default function App() {
         onDrop: async (e: React.DragEvent) => {
           e.preventDefault();
           setDragging(false);
-          const file = Array.from(e.dataTransfer.files).find((f) => /\.pdf$/i.test(f.name));
-          if (!file) return fail("Only PDF files can be opened.");
+          const file = Array.from(e.dataTransfer.files).find((f) => OPENABLE.test(f.name));
+          if (!file) return fail("Only PDF and EPUB files can be opened.");
           const data = new Uint8Array(await file.arrayBuffer());
           run("Opening…", () => openData({ name: file.name, data, source: { kind: "file", path: "" } }));
         },
@@ -466,6 +475,7 @@ export default function App() {
       if (mod && key === "w") return handled(), closeTab(activeRef.current);
       if (e.key === "F9") return handled(), setSidebarOpen((o) => !o);
       if (mod && key === "j") return handled(), setChatOpen((o) => !o);
+      if (mod && e.shiftKey && key === "a" && activeRef.current) return handled(), setAreaMode((o) => !o);
       if (mod && (e.key === "=" || e.key === "+")) return handled(), zoomStep(1);
       if (mod && e.key === "-") return handled(), zoomStep(-1);
       if (mod && e.key === "0") return handled(), fitWidth();
@@ -505,6 +515,8 @@ export default function App() {
         onToggleSidebar={() => setSidebarOpen((o) => !o)}
         chatOpen={chatOpen}
         onToggleChat={() => setChatOpen((o) => !o)}
+        areaMode={areaMode}
+        onToggleArea={() => setAreaMode((o) => !o)}
         menuOpen={menuOpen}
         onToggleMenu={() => setMenuOpen((o) => !o)}
       />
@@ -550,6 +562,8 @@ export default function App() {
             onReview={startReview}
             onOpenLink={openLink}
             onNotice={say}
+            areaMode={areaMode && t.id === active}
+            onAreaMode={setAreaMode}
           />
         ))}
         {active === null && (

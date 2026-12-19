@@ -19,6 +19,8 @@ export interface Provider {
   /** How hard Claude or Codex thinks; null for the model's default. */
   effort: string | null;
   keyHint: string | null;
+  /** Whether the chosen model can see pictures; null when that isn't known yet. */
+  pictures: boolean | null;
 }
 
 /** A model to pick in the chat, with the effort levels it takes (none for APIs). */
@@ -29,6 +31,8 @@ export interface ModelChoice {
   efforts: string[];
   defaultEffort: string | null;
   isDefault: boolean;
+  /** Whether it can see pictures; null when its provider doesn't say. */
+  pictures: boolean | null;
 }
 
 export interface Overview {
@@ -42,18 +46,24 @@ export type ChatEvent =
   | { type: "delta"; text: string }
   | { type: "replace"; text: string }
   | { type: "done" }
-  | { type: "error"; message: string; kind: "signIn" | "key" | "other" };
+  | { type: "error"; message: string; kind: "signIn" | "key" | "pictures" | "other" };
 
 export interface PaperContext {
   title: string;
   text: string;
   pages: number;
   partial: boolean;
+  /** A book is talked about as one. */
+  kind?: "paper" | "book";
+  /** A long document whose whole text the app keeps for the model to search: its id. */
+  book?: string | null;
 }
 
 export interface ChatTurn {
   role: "user" | "assistant";
   content: string;
+  /** Pictures as data URLs; "" for one sent earlier and no longer sent. */
+  images?: string[];
 }
 
 /** The provider used when none is chosen: the default if it's ready, else the first ready one. */
@@ -77,6 +87,12 @@ export function providerLabel(p: Provider): string {
   if (p.kind === "codex") return `Codex${p.model ? ` ${p.model}` : ""} · your plan`;
   return p.model ? `${p.name} · ${p.model}` : p.name;
 }
+
+/** A model known not to see pictures: it gets only the text of an area or page. */
+export const textOnly = (p: Provider | null) => p?.pictures === false;
+
+/** The model's own name for notes about it: "deepseek-chat", "Claude". */
+export const modelName = (p: Provider) => p.model ?? (p.kind === "claude" ? "Claude" : p.kind === "codex" ? "Codex" : p.name);
 
 /** Development only: ?mockai in a plain browser answers from src/dev/mockAi.ts. */
 const mocked = () => !inTauri() && new URLSearchParams(location.search).has("mockai");
@@ -110,6 +126,8 @@ export const ai = {
     }
     return got;
   },
+  /** Keeps a long document's text for the model to search. */
+  storeBook: (id: string, title: string, pages: string[]) => call<void>("ai_store_book", { id, title, pages }),
   /** Closes the chat's open Claude or Codex process, when the reader leaves that chat. */
   endChat: (chat: string) => call<void>("ai_end_chat", { chat }),
   cancel: (id: string) => {
@@ -131,7 +149,7 @@ export const ai = {
     },
     onEvent: (e: ChatEvent) => void,
   ): Promise<void> {
-    if (import.meta.env.DEV && mocked()) return import("../dev/mockAi").then((m) => m.mockAsk(onEvent, request.mode ?? "chat", request.id));
+    if (import.meta.env.DEV && mocked()) return import("../dev/mockAi").then((m) => m.mockAsk(onEvent, request.mode ?? "chat", request.id, request));
     if (!inTauri()) {
       onEvent({ type: "error", message: "Models are available in the desktop app.", kind: "other" });
       return Promise.resolve();

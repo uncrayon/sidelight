@@ -3,7 +3,7 @@ import { LoaderCircle, Pencil, Plus, X } from "lucide-react";
 import { ai, providerLabel, type Provider } from "../lib/ai";
 import { addCards, updateCard, writeCards, type Card, type Draft } from "../lib/cards";
 import { newId } from "../lib/docs";
-import type { LoadedPaper } from "../lib/pdf";
+import type { LoadedPaper } from "../lib/document";
 import { Answer } from "./Answer";
 
 /** What the editor is for: cards a model writes, or one card typed or changed by hand. */

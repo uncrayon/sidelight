@@ -3,7 +3,9 @@ import { StickyNote } from "lucide-react";
 import type { Box, Hit } from "../lib/geometry";
 import { pageLinks, type PageLink } from "../lib/links";
 import type { Highlight } from "../lib/paperData";
-import { pageLabel, type LoadedPaper, type PDFDocumentProxy } from "../lib/pdf";
+import { pageLabel, type LoadedPaper } from "../lib/document";
+import type { PDFDocumentProxy } from "../lib/pdf";
+import { EpubPage } from "./EpubPage";
 import { PageCanvas } from "./PageCanvas";
 
 export type Zoom = { mode: "fit-width" } | { mode: "scale"; scale: number };
@@ -177,23 +179,21 @@ export const Viewer = memo(function Viewer({
   }, [hits]);
 
   return (
-    <div className="viewer" ref={setEl} tabIndex={0} onScroll={onScroll} aria-label="Paper">
+    <div className="viewer" ref={setEl} tabIndex={0} onScroll={onScroll} aria-label={paper.kind === "epub" ? "Book" : "Paper"}>
       <div className="viewer-pages">
-        {paper.sizes.map((s, i) => (
-          <PageCanvas
-            key={i}
-            doc={paper.doc}
-            index={i}
-            scale={scale}
-            width={s.width * scale}
-            height={s.height * scale}
-            root={el}
-            kind="page"
-            className="pdf-page"
-            label={`Page ${pageLabel(paper, i)}`}
-            overlay={(near) => (
+        {paper.sizes.map((s, i) => {
+          const common = {
+            index: i,
+            scale,
+            width: s.width * scale,
+            height: s.height * scale,
+            root: el,
+            kind: "page" as const,
+            className: "pdf-page",
+            label: `Page ${pageLabel(paper, i)}`,
+            overlay: (near: boolean) => (
               <PageOverlay
-                doc={paper.doc}
+                doc={paper.kind === "pdf" ? paper.doc : null}
                 index={i}
                 near={near}
                 marks={marksByPage.get(i)}
@@ -201,9 +201,10 @@ export const Viewer = memo(function Viewer({
                 currentHit={currentHit}
                 links={links}
               />
-            )}
-          />
-        ))}
+            ),
+          };
+          return paper.kind === "pdf" ? <PageCanvas key={i} doc={paper.doc} {...common} /> : <EpubPage key={i} book={paper.book} links={links} {...common} />;
+        })}
       </div>
     </div>
   );
@@ -218,7 +219,8 @@ const PageOverlay = memo(function PageOverlay({
   currentHit,
   links,
 }: {
-  doc: PDFDocumentProxy;
+  /** A PDF's links are drawn over the page; an EPUB's are in its text. */
+  doc: PDFDocumentProxy | null;
   index: number;
   near: boolean;
   marks?: { h: Highlight; box: Box; i: number }[];
@@ -237,7 +239,7 @@ const PageOverlay = memo(function PageOverlay({
           )}
         </div>
       ) : null}
-      {near && <PageLinks doc={doc} index={index} handlers={links} />}
+      {near && doc && <PageLinks doc={doc} index={index} handlers={links} />}
       {pins && pins.length > 0 && (
         <div className="page-pins">
           {pins.map((m) => (

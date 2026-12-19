@@ -16,22 +16,27 @@ use tauri::State;
 use tauri::ipc::Channel;
 
 use events::{ChatEvent, ErrorKind, error};
-use prompt::{Message, Paper};
+use prompt::{Message, Paper, Reach};
 use providers::{CustomProvider, Kind, Provider, Settings};
 
 pub struct AiState {
     path: PathBuf,
+    /// Long documents' text, for searching (see `book`).
+    books: PathBuf,
     settings: Mutex<Settings>,
     running: Mutex<HashMap<String, tokio::task::AbortHandle>>,
     /// Claude and Codex chats that keep their process open between questions.
     chats: Arc<live::Chats>,
+    /// Whether models can see pictures, from the providers' lists this session.
+    listed: Mutex<HashMap<String, bool>>,
 }
 
 impl AiState {
-    pub fn new(config_dir: PathBuf) -> AiState {
+    pub fn new(config_dir: PathBuf, cache_dir: PathBuf) -> AiState {
         let path = config_dir.join("ai.json");
         let settings = Settings::load(&path);
-        AiState { path, settings: Mutex::new(settings), running: Mutex::new(HashMap::new()), chats: Arc::default() }
+        let books = cache_dir.join("books");
+        AiState { path, books, settings: Mutex::new(settings), running: Mutex::new(HashMap::new()), chats: Arc::default(), listed: Mutex::default() }
     }
 
     fn update<T>(&self, f: impl FnOnce(&mut Settings) -> T) -> Result<T, String> {
@@ -61,6 +66,8 @@ pub struct ProviderView {
     model: Option<String>,
     effort: Option<String>,
     key_hint: Option<String>,
+    /// Whether the chosen model can see pictures; null when that isn't known.
+    pictures: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -76,6 +83,7 @@ pub struct Overview {
 #[tauri::command]
 pub async fn ai_overview(state: State<'_, AiState>) -> Result<Overview, String> {
     let s = state.snapshot();
+    let listed = state.listed.lock().unwrap().clone();
     let (claude, codex) = tokio::join!(cli::claude_status(), cli::codex_status());
     let providers = s
         .providers()
@@ -97,7 +105,9 @@ pub async fn ai_overview(state: State<'_, AiState>) -> Result<Overview, String> 
                 Kind::Api if p.needs_key && key_hint.is_none() => ("noKey", None),
                 Kind::Api => ("ready", None),
             };
-            ProviderView { model: s.models.get(&p.id).cloned(), effort: s.efforts.get(&p.id).cloned(), key_hint, state, version, provider: p }
+            let model = s.models.get(&p.id).cloned();
+            let pictures = s.sees_pictures(&p, model.as_deref(), &listed);
+            ProviderView { model, effort: s.efforts.get(&p.id).cloned(), key_hint, state, version, pictures, provider: p }
         })
         .collect();
     Ok(Overview { providers, default_provider: s.default_provider.clone(), web: s.web })
@@ -110,8 +120,14 @@ pub fn ai_set_default(state: State<'_, AiState>, provider: Option<String>) -> Re
 
 #[tauri::command]
 pub fn ai_set_model(state: State<'_, AiState>, provider: String, model: Option<String>) -> Result<(), String> {
+    let listed = state.listed.lock().unwrap().clone();
     state.update(|s| match model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()) {
         Some(m) => {
+            // What its list said about pictures is kept with the choice, for later sessions.
+            let key = providers::picture_key(&provider, &m);
+            if let Some(&sees) = listed.get(&key) {
+                s.pictures.entry(key).or_insert(sees);
+            }
             s.models.insert(provider, m);
         }
         None => {
@@ -149,6 +165,8 @@ pub struct ModelChoice {
     default_effort: Option<String>,
     /// The model used when none is chosen.
     is_default: bool,
+    /// Whether it can see pictures; null when its provider doesn't say.
+    pictures: Option<bool>,
 }
 
 /// Models for the chat's picker. Claude takes aliases for its latest models; Codex lists the
@@ -164,8 +182,9 @@ pub async fn ai_choices(state: State<'_, AiState>, provider: String) -> Result<V
         efforts: levels(&["low", "medium", "high", "xhigh", "max"]),
         default_effort: None,
         is_default: false,
+        pictures: Some(true),
     };
-    match p.kind {
+    let choices = match p.kind {
         Kind::Claude => Ok(vec![
             choice("fable", "Fable", "Most capable, for the hardest questions"),
             choice("opus", "Opus", "Deep reasoning at a lower cost"),
@@ -182,18 +201,38 @@ pub async fn ai_choices(state: State<'_, AiState>, provider: String) -> Result<V
                 efforts: m.efforts,
                 default_effort: m.default_effort,
                 is_default: m.is_default,
+                pictures: m.pictures,
             })
             .collect()),
         Kind::Api => {
             let id = p.id.clone();
             let key = blocking(move || providers::get_key(&id)).await?;
             let models = api::models(p.base_url.as_deref().unwrap_or_default(), key.as_deref()).await?;
+            let s = state.snapshot();
+            let none = HashMap::new();
             Ok(models
                 .into_iter()
-                .map(|m| ModelChoice { label: m.clone(), id: m, description: String::new(), efforts: vec![], default_effort: None, is_default: false })
+                .map(|m| ModelChoice {
+                    pictures: m.pictures.or_else(|| s.sees_pictures(&p, Some(&m.id), &none)),
+                    label: m.id.clone(),
+                    id: m.id,
+                    description: String::new(),
+                    efforts: vec![],
+                    default_effort: None,
+                    is_default: false,
+                })
                 .collect())
         }
+    };
+    if let Ok(list) = &choices {
+        let mut listed = state.listed.lock().unwrap();
+        for c in list {
+            if let Some(sees) = c.pictures {
+                listed.insert(providers::picture_key(&p.id, &c.id), sees);
+            }
+        }
     }
+    choices
 }
 
 #[tauri::command]
@@ -277,7 +316,7 @@ pub async fn ai_models(state: State<'_, AiState>, provider: String) -> Result<Ve
         Kind::Api => {
             let id = p.id.clone();
             let key = blocking(move || providers::get_key(&id)).await?;
-            api::models(p.base_url.as_deref().unwrap_or_default(), key.as_deref()).await
+            Ok(api::models(p.base_url.as_deref().unwrap_or_default(), key.as_deref()).await?.into_iter().map(|m| m.id).collect())
         }
     }
 }
@@ -323,19 +362,47 @@ impl Emitter {
     }
 }
 
+/// Saves a long document's text, so the model can search it. The chat sends the rest of the
+/// question's context as usual, with the document's id.
+#[tauri::command]
+pub async fn ai_store_book(state: State<'_, AiState>, id: String, title: String, pages: Vec<String>) -> Result<(), String> {
+    let dir = state.books.clone();
+    blocking(move || crate::book::store(&dir, &id, &crate::book::BookText { title, pages }).map(|_| ())).await?
+}
+
+/// The pages a prompt's text already has, from its [Page N] markers, as indexes.
+fn pages_in(text: &str) -> std::collections::HashSet<usize> {
+    text.match_indices("[Page ")
+        .filter_map(|(i, _)| {
+            let rest = &text[i + 6..];
+            let end = rest.find(']')?;
+            rest[..end].parse::<usize>().ok()?.checked_sub(1)
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn answer(
     chats: Arc<live::Chats>,
+    books: PathBuf,
     p: Provider,
     model: Option<String>,
     effort: Option<String>,
-    req: AskRequest,
+    mut req: AskRequest,
     emit: &mut (dyn FnMut(ChatEvent) + Send),
 ) -> Result<(), ChatEvent> {
+    let noun = req.paper.noun();
+    prompt::check_images(&req.messages).map_err(|e| error(e, ErrorKind::Other))?;
+    // A long document's text, if it was saved for searching.
+    let book = req.paper.book.as_deref().and_then(|id| crate::book::path_of(&books, id)).filter(|p| p.is_file());
+    let chat_mode = req.mode == Mode::Chat;
     match p.kind {
         Kind::Claude | Kind::Codex => {
-            let web = req.web && req.mode == Mode::Chat;
-            let system = if req.mode == Mode::Cards { prompt::cards_system() } else { prompt::system(web) };
+            let web = req.web && chat_mode;
+            // Cards are written from the pages sent, without tools.
+            let book = book.filter(|_| chat_mode);
+            let reach = Reach::of(&req.paper, book.is_some(), false);
+            let system = if req.mode == Mode::Cards { prompt::cards_system(noun) } else { prompt::system(web, noun, reach) };
             if let (Mode::Chat, Some(chat)) = (req.mode, req.chat.as_deref()) {
                 let cli = if p.kind == Kind::Claude { live::Cli::Claude } else { live::Cli::Codex };
                 let q = live::Question {
@@ -347,13 +414,16 @@ async fn answer(
                     model: model.as_deref(),
                     effort: effort.as_deref(),
                     web,
+                    reach,
+                    book: book.as_deref(),
                 };
                 if live::ask(&chats, q, emit).await? {
                     return Ok(());
                 }
             }
-            let prompt = prompt::transcript(&req.paper, &req.messages);
-            let ask = cli::Ask { system: &system, prompt: &prompt, model: model.as_deref(), effort: effort.as_deref(), web };
+            let prompt = prompt::transcript(&req.paper, reach, &req.messages);
+            let images = prompt::pictures(&req.messages);
+            let ask = cli::Ask { system: &system, prompt: &prompt, model: model.as_deref(), effort: effort.as_deref(), web, book: book.as_deref(), images: &images };
             if p.kind == Kind::Claude { cli::ask_claude(ask, emit).await } else { cli::ask_codex(ask, emit).await }
         }
         Kind::Api => {
@@ -364,9 +434,22 @@ async fn answer(
             }
             let model = model.ok_or_else(|| error(format!("Choose a model for {} in Settings.", p.name), ErrorKind::Other))?;
             // These APIs have no web search here yet, so the model is told not to claim any.
-            let system = if req.mode == Mode::Cards { prompt::cards_system() } else { prompt::system(false) };
-            let messages = prompt::api_messages(&system, &req.paper, &req.messages);
-            api::ask(p.base_url.as_deref().unwrap_or_default(), key.as_deref(), &model, messages, emit).await
+            let book = book.filter(|_| chat_mode);
+            let reach = Reach::of(&req.paper, false, book.is_some());
+            let system = if req.mode == Mode::Cards { prompt::cards_system(noun) } else { prompt::system(false, noun, reach) };
+            // The passages go with the question only, so the chat before it stays the same and
+            // providers that cache prompts can reuse it.
+            if let (Some(path), Some(last)) = (book, req.messages.last_mut()) {
+                emit(ChatEvent::Status { text: "Searching the book…".into() });
+                let sent = pages_in(&req.paper.text);
+                let question = last.content.clone();
+                let path = path.clone();
+                let found = blocking(move || crate::book::excerpts(&path, &sent, &question)).await.unwrap_or_default();
+                last.content = prompt::with_excerpts(&last.content, &found);
+            }
+            let messages = prompt::api_messages(&system, &req.paper, reach, &req.messages);
+            let pictures = req.messages.iter().any(|m| m.images.iter().any(|i| !i.is_empty()));
+            api::ask(p.base_url.as_deref().unwrap_or_default(), key.as_deref(), &model, messages, pictures, emit).await
         }
     }
 }
@@ -381,17 +464,31 @@ pub async fn ai_ask(state: State<'_, AiState>, request: AskRequest, on_event: Ch
     let effort = s.efforts.get(&provider.id).cloned();
     let id = request.id.clone();
     let chats = state.chats.clone();
+    let books = state.books.clone();
+    // An API model asked with a picture shows whether it can see one.
+    let tried = (provider.kind == Kind::Api && request.messages.iter().any(|m| m.images.iter().any(|i| !i.is_empty())))
+        .then(|| model.as_deref().map(|m| providers::picture_key(&provider.id, m)))
+        .flatten();
     let task = tokio::spawn(async move {
         let mut emitter = Emitter { channel: on_event, ended: false };
-        let result = answer(chats, provider, model, effort, request, &mut |e| emitter.send(e)).await;
+        let result = answer(chats, books, provider, model, effort, request, &mut |e| emitter.send(e)).await;
+        let sees = match &result {
+            Ok(()) => Some(true),
+            Err(ChatEvent::Error { kind: ErrorKind::Pictures, .. }) => Some(false),
+            Err(_) => None,
+        };
         match result {
             Err(e) => emitter.send(e),
             Ok(()) => emitter.send(ChatEvent::Done),
         }
+        sees
     });
     state.running.lock().unwrap().insert(id.clone(), task.abort_handle());
-    let _ = task.await; // an error here means it was stopped
+    let sees = task.await.ok().flatten(); // an error here means it was stopped
     state.running.lock().unwrap().remove(&id);
+    if let (Some(key), Some(sees)) = (tried, sees) {
+        state.update(|s| s.pictures.insert(key, sees))?;
+    }
     Ok(())
 }
 

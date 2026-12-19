@@ -2,5 +2,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    // Started by Claude or Codex as the tool server that searches one book.
+    if let Some(code) = sidelight_lib::book::serve_if_asked() {
+        std::process::exit(code);
+    }
+    // Started by Sidelight itself to turn speech into text, apart from the app.
+    if let Some(code) = sidelight_lib::dictation::serve_if_asked() {
+        std::process::exit(code);
+    }
     sidelight_lib::run()
 }

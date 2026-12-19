@@ -66,11 +66,15 @@ pub struct Settings {
     /// Let models search the web when the paper isn't enough.
     #[serde(default = "yes")]
     pub web: bool,
+    /// Whether a model can see pictures, by `picture_key`: from its provider's list when it was
+    /// chosen, or learned from asking it with one.
+    #[serde(default)]
+    pub pictures: HashMap<String, bool>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { default_provider: None, models: HashMap::new(), efforts: HashMap::new(), custom: vec![], key_hints: HashMap::new(), web: true }
+        Settings { default_provider: None, models: HashMap::new(), efforts: HashMap::new(), custom: vec![], key_hints: HashMap::new(), web: true, pictures: HashMap::new() }
     }
 }
 
@@ -130,6 +134,38 @@ impl Settings {
 
     pub fn provider(&self, id: &str) -> Option<Provider> {
         self.providers().into_iter().find(|p| p.id == id)
+    }
+
+    /// Whether the provider's model can see pictures; None when that isn't known yet.
+    pub fn sees_pictures(&self, p: &Provider, model: Option<&str>, listed: &HashMap<String, bool>) -> Option<bool> {
+        let told = |m: &str| {
+            let key = picture_key(&p.id, m);
+            self.pictures.get(&key).or(listed.get(&key)).copied()
+        };
+        match p.kind {
+            Kind::Claude => Some(true),
+            // Every model Codex lists reads pictures, unless its list says otherwise.
+            Kind::Codex => Some(model.and_then(told).unwrap_or(true)),
+            Kind::Api => {
+                let m = model?;
+                told(m).or_else(|| known_pictures(&p.id, m))
+            }
+        }
+    }
+}
+
+pub fn picture_key(provider: &str, model: &str) -> String {
+    format!("{provider} {model}")
+}
+
+/// What's known of a built-in provider's models before any is asked.
+fn known_pictures(provider: &str, model: &str) -> Option<bool> {
+    match provider {
+        "aistudio" if model.starts_with("gemini") => Some(true),
+        // DeepSeek's Flash model reads pictures; its Pro model doesn't (December 2026).
+        "deepseek" if model.contains("flash") => Some(true),
+        "deepseek" if model.contains("pro") => Some(false),
+        _ => None,
     }
 }
 

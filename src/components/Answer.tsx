@@ -1,9 +1,9 @@
-import { memo, useMemo, type ReactNode } from "react";
+import { memo, useMemo, useRef, useState, type ReactNode } from "react";
 import Markdown, { type Components } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
-import { BookOpen, FileText, Globe, Lightbulb } from "lucide-react";
+import { BookOpen, Check, Copy, FileText, Globe, Lightbulb } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import "katex/dist/katex.min.css";
 import { prepareMath } from "../lib/math";
@@ -56,10 +56,50 @@ export const hostOf = (href: string) => {
   }
 };
 
+/** A cell's text, its math back as the LaTeX it came from. */
+function cellText(cell: Element): string {
+  const c = cell.cloneNode(true) as Element;
+  for (const k of c.querySelectorAll(".katex")) k.replaceWith(`$${k.querySelector('annotation[encoding="application/x-tex"]')?.textContent ?? ""}$`);
+  return (c.textContent ?? "").replace(/\s+/g, " ").trim();
+}
+
+/** Tab-separated rows: what spreadsheets take when pasted. */
+const tableText = (t: HTMLTableElement) => Array.from(t.rows, (r) => Array.from(r.cells, cellText).join("\t")).join("\n");
+
+/** A code block or table with a button that copies it. */
+function Copyable({ kind, children }: { kind: "code" | "table"; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    const el = box.current;
+    const table = el?.querySelector("table");
+    const text = kind === "table" ? (table ? tableText(table) : "") : (el?.querySelector("pre")?.textContent ?? "").replace(/\n$/, "");
+    navigator.clipboard.writeText(text).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    });
+  };
+  return (
+    <div className="sr-copyable" ref={box}>
+      {kind === "code" ? <pre>{children}</pre> : <table>{children}</table>}
+      <button
+        className="sr-btn sr-btn-flat sr-btn-small sr-copy-block"
+        title={kind === "table" ? "Copy the table, ready to paste into a spreadsheet" : "Copy the code"}
+        onClick={copy}
+      >
+        {copied ? <Check /> : <Copy />}
+        {copied ? "Copied" : kind === "table" ? "Copy table" : "Copy"}
+      </button>
+    </div>
+  );
+}
+
 /** A model's answer: Markdown with LaTeX, and citations as chips. */
 export const Answer = memo(function Answer({ text, onJump }: { text: string; onJump: (index: number) => void }) {
   const components = useMemo<Components>(
     () => ({
+      pre: ({ children }) => <Copyable kind="code">{children}</Copyable>,
+      table: ({ children }) => <Copyable kind="table">{children}</Copyable>,
       a({ href = "", children }) {
         const page = href.match(/^#page-(\d+)$/);
         if (page) {

@@ -14,7 +14,9 @@ import { restorePaneWidths } from "./components/PaneResizer";
 
 restorePaneWidths();
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+// An error nothing caught would leave an empty window; public/startup-check.js says what happened.
+const failed = (window as { sidelightFailed?: (e: unknown) => void }).sidelightFailed;
+ReactDOM.createRoot(document.getElementById("root") as HTMLElement, { onUncaughtError: (e) => failed?.(e) }).render(
   <React.StrictMode>
     <App />
   </React.StrictMode>,

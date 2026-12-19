@@ -66,10 +66,10 @@ export function Library(p: Props) {
     return (
       <main className="empty" data-dragging={p.dragging}>
         <div className="empty-icon">{p.busy ? <LoaderCircle className="spin" /> : <FileText />}</div>
-        <h1>{p.busy ?? (p.dragging ? "Drop to open" : "Open a paper")}</h1>
-        <p>Drop a PDF here, choose one from your computer, or paste an arXiv link or DOI.</p>
+        <h1>{p.busy ?? (p.dragging ? "Drop to open" : "Open a paper or book")}</h1>
+        <p>Drop a PDF or EPUB here, choose one from your computer, or paste an arXiv link or DOI.</p>
         <button className="sr-btn sr-btn-pill sr-btn-suggested" onClick={p.onPick} disabled={!!p.busy}>
-          Open a PDF…
+          Open a file…
         </button>
         <LinkEntry busy={!!p.busy} onOpen={p.onOpenLink} />
         {error}
@@ -85,7 +85,7 @@ export function Library(p: Props) {
           <div className="library-open">
             <LinkEntry busy={!!p.busy} onOpen={p.onOpenLink} />
             <button className="sr-btn sr-btn-suggested" onClick={p.onPick} disabled={!!p.busy}>
-              Open a PDF…
+              Open a file…
             </button>
           </div>
         </div>
@@ -120,7 +120,7 @@ export function Library(p: Props) {
           </ul>
         )}
 
-        <span className="sr-group-label library-label">Recent papers</span>
+        <span className="sr-group-label library-label">Recent</span>
         <div className="library-grid">
           {papers.map((e) => (
             <PaperCard key={e.id} entry={e} open={p.openIds.has(e.id)} onOpen={() => p.onOpenEntry(e)} onRemove={() => p.onRemove(e)} />

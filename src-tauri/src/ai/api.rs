@@ -44,7 +44,13 @@ async fn http_error(resp: reqwest::Response) -> ChatEvent {
     }
 }
 
-pub async fn models(base: &str, key: Option<&str>) -> Result<Vec<String>, String> {
+/// A model an API serves, and whether its list says it can see pictures.
+pub struct ApiModel {
+    pub id: String,
+    pub pictures: Option<bool>,
+}
+
+pub async fn models(base: &str, key: Option<&str>) -> Result<Vec<ApiModel>, String> {
     let resp = with_key(client().get(url(base, "models")), key).send().await.map_err(|e| format!("Could not reach the provider: {e}"))?;
     if !resp.status().is_success() {
         return Err(match http_error(resp).await {
@@ -53,13 +59,34 @@ pub async fn models(base: &str, key: Option<&str>) -> Result<Vec<String>, String
         });
     }
     let body: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let mut ids: Vec<String> = body["data"]
+    Ok(listed_models(&body))
+}
+
+/// The models in a `/models` answer. OpenRouter says which take pictures; most APIs don't.
+fn listed_models(body: &Value) -> Vec<ApiModel> {
+    let mut models: Vec<ApiModel> = body["data"]
         .as_array()
-        .map(|a| a.iter().filter_map(|m| m["id"].as_str()).map(|id| id.trim_start_matches("models/").to_string()).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|m| {
+                    let id = m["id"].as_str()?.trim_start_matches("models/").to_string();
+                    let inputs = m["architecture"]["input_modalities"].as_array().or(m["input_modalities"].as_array());
+                    let pictures = inputs.map(|i| i.iter().any(|v| v == "image"));
+                    Some(ApiModel { id, pictures })
+                })
+                .collect()
+        })
         .unwrap_or_default();
-    ids.sort();
-    ids.dedup();
-    Ok(ids)
+    models.sort_by(|a, b| a.id.cmp(&b.id));
+    models.dedup_by(|a, b| a.id == b.id);
+    models
+}
+
+/// Whether an API's complaint is about the pictures: most say "image", some only that a
+/// message's content had to be text.
+fn about_pictures(message: &str) -> bool {
+    let m = message.to_lowercase();
+    ["image", "vision", "multimodal", "modalit", "picture", "expected `text`", "must be a string", "unknown variant"].iter().any(|w| m.contains(w))
 }
 
 pub async fn ask(
@@ -67,6 +94,7 @@ pub async fn ask(
     key: Option<&str>,
     model: &str,
     messages: Vec<Value>,
+    pictures: bool,
     emit: &mut (dyn FnMut(ChatEvent) + Send),
 ) -> Result<(), ChatEvent> {
     let body = json!({ "model": model, "messages": messages, "stream": true });
@@ -77,7 +105,22 @@ pub async fn ask(
         .await
         .map_err(|e| error(format!("Could not reach the provider: {e}"), ErrorKind::Other))?;
     if !resp.status().is_success() {
-        return Err(http_error(resp).await);
+        let status = resp.status();
+        let e = http_error(resp).await;
+        // Most often a model that only reads text.
+        return Err(match e {
+            ChatEvent::Error { message, kind } if pictures && status.is_client_error() && kind == ErrorKind::Other => {
+                if about_pictures(&message) {
+                    error(
+                        format!("{model} can't see pictures. Retry to send only the text, or choose a model that can see them, like Claude or Codex.\n\n{message}"),
+                        ErrorKind::Pictures,
+                    )
+                } else {
+                    error(format!("{message}\n\nThis model may not see pictures. Choose one that does, or ask with Claude or Codex."), ErrorKind::Other)
+                }
+            }
+            e => e,
+        });
     }
     let mut parser = SseStream::default();
     let mut stream = resp.bytes_stream();
@@ -94,4 +137,27 @@ pub async fn ask(
         emit(ChatEvent::Done);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_which_models_see_pictures() {
+        let body = json!({ "data": [
+            { "id": "b/text", "architecture": { "input_modalities": ["text"] } },
+            { "id": "a/vision", "architecture": { "input_modalities": ["text", "image"] } },
+            { "id": "models/c" },
+        ] });
+        let got: Vec<_> = listed_models(&body).into_iter().map(|m| (m.id, m.pictures)).collect();
+        assert_eq!(got, [("a/vision".into(), Some(true)), ("b/text".into(), Some(false)), ("c".to_string(), None)]);
+    }
+
+    #[test]
+    fn tells_complaints_about_pictures() {
+        assert!(about_pictures("Failed to deserialize the JSON body: unknown variant `image_url`, expected `text`"));
+        assert!(about_pictures("No endpoints found that support image input"));
+        assert!(!about_pictures("This model's maximum context length is 65536 tokens."));
+    }
 }

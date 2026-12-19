@@ -4,11 +4,11 @@ import { pickProvider, type Overview } from "../lib/ai";
 import { ask, cardsStore, deleteCard } from "../lib/cards";
 import { newId, useDoc } from "../lib/docs";
 import { ankiText, fileStem, paperMarkdown, saveExport } from "../lib/exporting";
-import { searchPaper, textAt, textUnder, type Hit } from "../lib/geometry";
+import { textAt, textUnder, type Hit } from "../lib/geometry";
 import { findPaper, looksLikeLink, recordPage } from "../lib/library";
 import { resolveDest, type PageLink, type Target } from "../lib/links";
 import { paperDoc, resumeChat, startNewChat, type Highlight, type HighlightColor, type Quote, type Rect, type SavedAnswer } from "../lib/paperData";
-import { pageLabel, type LoadedPaper, type OutlineEntry } from "../lib/pdf";
+import { nounOf, pageLabel, searchDocument, type LoadedPaper, type OutlineEntry } from "../lib/document";
 import { hostOf, openExternal } from "./Answer";
 import { CardEditor, type EditorRequest } from "./CardEditor";
 import { CardsView } from "./CardsView";
@@ -16,6 +16,7 @@ import { ChatPanel } from "./ChatPanel";
 import { NotesView } from "./NotesView";
 import { PaneResizer } from "./PaneResizer";
 import { SelectionMenu } from "./SelectionMenu";
+import { AreaSelect, type AreaAsk } from "./AreaSelect";
 import { Sidebar, type SidebarView } from "./Sidebar";
 import { Viewer, type Jump, type LinkHandlers, type Zoom } from "./Viewer";
 
@@ -50,6 +51,9 @@ interface Props {
   onReview: (paperId: string) => void;
   onOpenLink: (input: string) => void;
   onNotice: (text: string) => void;
+  /** Drags draw a box to ask about, instead of selecting text. */
+  areaMode: boolean;
+  onAreaMode: (on: boolean) => void;
 }
 
 interface Preview {
@@ -121,6 +125,15 @@ export function Reader(p: Props) {
     },
     [p],
   );
+  const [areaAsk, setAreaAsk] = useState<{ id: string; quote: Quote; kind: AreaAsk } | null>(null);
+  const askNow = useCallback(
+    (q: Quote, kind: AreaAsk) => {
+      setAreaAsk({ id: newId(), quote: q, kind });
+      p.onChatOpen();
+    },
+    [p],
+  );
+  const requestDone = useCallback(() => setAreaAsk(null), []);
 
   // --- Chat
 
@@ -190,8 +203,8 @@ export function Reader(p: Props) {
     let first = true;
     setSearchDone(false);
     const t = setTimeout(() => {
-      searchPaper(
-        tab.paper.doc,
+      searchDocument(
+        tab.paper,
         query,
         (found, done) => {
           if (cancelled) return;
@@ -214,7 +227,7 @@ export function Reader(p: Props) {
       cancelled = true;
       clearTimeout(t);
     };
-  }, [searchOpen, query, tab.paper.doc, showHit]);
+  }, [searchOpen, query, tab.paper, showHit]);
 
   const step = (d: 1 | -1) => hits.length && showHit(hits, (hitIndex + d + hits.length) % hits.length);
 
@@ -241,10 +254,15 @@ export function Reader(p: Props) {
           const below = r.bottom + 220 < window.innerHeight;
           const base = { left: Math.min(Math.max(r.left, 12), window.innerWidth - 432), top: below ? r.bottom + 6 : r.top - 6, below, link };
           if (link.url) return setPreview({ ...base, loading: false });
+          const paper = tab.paper;
+          if (paper.kind === "epub") {
+            const dest = String(link.dest ?? "");
+            return setPreview({ ...base, loading: false, text: paper.book.textAt(dest), target: paper.book.target(dest) });
+          }
           setPreview({ ...base, loading: true });
-          const target = await resolveDest(tab.paper.doc, link.dest);
-          const label = target ? await textUnder(tab.paper.doc, page, link.box).catch(() => "") : "";
-          const text = target ? await textAt(tab.paper.doc, target.page, target.x, target.y, label).catch(() => "") : "";
+          const target = await resolveDest(paper.doc, link.dest);
+          const label = target ? await textUnder(paper.doc, page, link.box).catch(() => "") : "";
+          const text = target ? await textAt(paper.doc, target.page, target.x, target.y, label).catch(() => "") : "";
           if (token === hoverToken.current) setPreview({ ...base, loading: false, text, target });
         }, 260);
       },
@@ -257,13 +275,14 @@ export function Reader(p: Props) {
         clearTimeout(previewTimer.current);
         setPreview(null);
         if (link.url) return openExternal(link.url);
-        const target = await resolveDest(tab.paper.doc, link.dest);
+        const paper = tab.paper;
+        const target = paper.kind === "epub" ? paper.book.target(String(link.dest ?? "")) : await resolveDest(paper.doc, link.dest);
         if (!target || !viewerEl) return;
         setBack({ top: viewerEl.scrollTop, scale: tab.view.scale, page: currentRef.current });
         jumpTo(target.page, target.y);
       },
     };
-  }, [tab.paper.doc, viewerEl, tab.view.scale, jumpTo]);
+  }, [tab.paper, viewerEl, tab.view.scale, jumpTo]);
 
   const goBack = useCallback(() => {
     if (!back || !viewerEl) return;
@@ -338,7 +357,13 @@ export function Reader(p: Props) {
               cards={cards}
               onReview={() => p.onReview(tab.id)}
               onNew={() => setEditor({ kind: "edit", card: null, page: tab.view.current })}
-              onSuggest={() => setEditor({ kind: "write", title: "Cards from the whole paper", instruction: ask.fromPaper(), focus: 0 })}
+              onSuggest={() =>
+                setEditor(
+                  tab.paper.kind === "epub"
+                    ? { kind: "write", title: "Cards from this chapter", instruction: ask.fromChapter(), focus: tab.view.current }
+                    : { kind: "write", title: "Cards from the whole paper", instruction: ask.fromPaper(), focus: 0 },
+                )
+              }
               onEdit={(card) => setEditor({ kind: "edit", card, page: card.page })}
               onDelete={deleteCard}
               onExport={exportCards}
@@ -357,8 +382,8 @@ export function Reader(p: Props) {
               <input
                 ref={searchInput}
                 autoFocus
-                aria-label="Find in the paper"
-                placeholder="Find in the paper"
+                aria-label={`Find in the ${nounOf(tab.paper)}`}
+                placeholder={`Find in the ${nounOf(tab.paper)}`}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => {
@@ -427,12 +452,14 @@ export function Reader(p: Props) {
           onDelete={deleteHighlight}
         />
       )}
+      {active && <AreaSelect viewer={viewerEl} paper={tab.paper} mode={p.areaMode} onModeChange={p.onAreaMode} onAsk={askAbout} onAskNow={askNow} provider={provider} />}
 
       {p.chatOpen && <PaneResizer pane="chat" />}
       {p.chatOpen &&
         (ready ? (
           <ChatPanel
             key={doc.chatId}
+            active={active}
             chatId={doc.chatId}
             paper={tab.paper}
             current={tab.view.current}
@@ -451,6 +478,8 @@ export function Reader(p: Props) {
             savedIds={savedIds}
             onToggleSave={toggleSave}
             onCards={cardsFromAnswer}
+            request={areaAsk}
+            onRequestDone={requestDone}
           />
         ) : (
           <aside className="sr-chat" aria-label="Chat" />
@@ -501,7 +530,7 @@ export function Reader(p: Props) {
             <>
               <span className="link-preview-kind">
                 <FileText className="sr-icon" />
-                {preview.target ? `Page ${pageLabel(tab.paper, preview.target.page)}` : "In this paper"}
+                {preview.target ? `Page ${pageLabel(tab.paper, preview.target.page)}` : `In this ${nounOf(tab.paper)}`}
               </span>
               {preview.text ? <span className="link-preview-text">{preview.text}</span> : <span className="sr-dim">Click to go there.</span>}
             </>

@@ -6,11 +6,11 @@ const overview: Overview = {
   defaultProvider: "codex",
   web: true,
   providers: [
-    { id: "claude", name: "Claude", kind: "claude", baseUrl: null, keyUrl: null, needsKey: false, custom: false, maxPaperChars: 600000, state: "signedOut", version: "2.1.348", model: null, effort: null, keyHint: null },
-    { id: "codex", name: "Codex", kind: "codex", baseUrl: null, keyUrl: null, needsKey: false, custom: false, maxPaperChars: 600000, state: "ready", version: "0.177.4", model: null, effort: null, keyHint: null },
-    { id: "aistudio", name: "Google AI Studio", kind: "api", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", keyUrl: "https://aistudio.google.com/apikey", needsKey: true, custom: false, maxPaperChars: 600000, state: "noKey", version: null, model: null, effort: null, keyHint: null },
-    { id: "openrouter", name: "OpenRouter", kind: "api", baseUrl: "https://openrouter.ai/api/v1", keyUrl: "https://openrouter.ai/settings/keys", needsKey: true, custom: false, maxPaperChars: 200000, state: "ready", version: null, model: "deepseek/deepseek-r1", effort: null, keyHint: "…f3a9" },
-    { id: "deepseek", name: "DeepSeek", kind: "api", baseUrl: "https://api.deepseek.com", keyUrl: "https://platform.deepseek.com/api_keys", needsKey: true, custom: false, maxPaperChars: 200000, state: "noKey", version: null, model: null, effort: null, keyHint: null },
+    { id: "claude", name: "Claude", kind: "claude", baseUrl: null, keyUrl: null, needsKey: false, custom: false, maxPaperChars: 600000, state: "signedOut", version: "2.1.348", model: null, effort: null, keyHint: null, pictures: true },
+    { id: "codex", name: "Codex", kind: "codex", baseUrl: null, keyUrl: null, needsKey: false, custom: false, maxPaperChars: 600000, state: "ready", version: "0.177.4", model: null, effort: null, keyHint: null, pictures: true },
+    { id: "aistudio", name: "Google AI Studio", kind: "api", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", keyUrl: "https://aistudio.google.com/apikey", needsKey: true, custom: false, maxPaperChars: 600000, state: "noKey", version: null, model: null, effort: null, keyHint: null, pictures: null },
+    { id: "openrouter", name: "OpenRouter", kind: "api", baseUrl: "https://openrouter.ai/api/v1", keyUrl: "https://openrouter.ai/settings/keys", needsKey: true, custom: false, maxPaperChars: 200000, state: "ready", version: null, model: "deepseek/deepseek-r1", effort: null, keyHint: "…f3a9", pictures: false },
+    { id: "deepseek", name: "DeepSeek", kind: "api", baseUrl: "https://api.deepseek.com", keyUrl: "https://platform.deepseek.com/api_keys", needsKey: true, custom: false, maxPaperChars: 200000, state: "noKey", version: null, model: null, effort: null, keyHint: null, pictures: null },
   ],
 };
 
@@ -35,14 +35,14 @@ so \\(M_0^\\dagger M_0 + M_1^\\dagger M_1 = I\\) [p. 5].
 | $b=1\\ (-)$ | $\\displaystyle\\sum_x(-1)^{f(x)}\\alpha_x|x\\rangle$ |`;
 
 const CODEX_MODELS = [
-  { id: "gpt-6.3-astra", label: "GPT-6.3-Astra", description: "Latest frontier model", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium", isDefault: true },
-  { id: "gpt-6-luna", label: "GPT-6-Luna", description: "Faster and lighter", efforts: ["low", "medium", "high"], defaultEffort: "medium", isDefault: false },
+  { id: "gpt-6.3-astra", label: "GPT-6.3-Astra", description: "Latest frontier model", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium", isDefault: true, pictures: true },
+  { id: "gpt-6-luna", label: "GPT-6-Luna", description: "Faster and lighter", efforts: ["low", "medium", "high"], defaultEffort: "medium", isDefault: false, pictures: true },
 ];
 
 export function mockCall(cmd: string, args?: Record<string, unknown>): unknown {
   if (cmd === "ai_overview") return structuredClone(overview);
   if (cmd === "ai_choices" && args?.provider === "codex") return CODEX_MODELS;
-  if (cmd === "ai_choices") return ["deepseek/deepseek-r1", "google/gemini-2.5-flash", "meta-llama/llama-4-maverick:free"].map((id) => ({ id, label: id, description: "", efforts: [], defaultEffort: null, isDefault: false }));
+  if (cmd === "ai_choices") return ["deepseek/deepseek-r1", "google/gemini-2.5-flash", "meta-llama/llama-4-maverick:free"].map((id) => ({ id, label: id, description: "", efforts: [], defaultEffort: null, isDefault: false, pictures: !id.startsWith("deepseek") }));
   if (cmd === "ai_models") return ["deepseek/deepseek-r1", "google/gemini-2.5-flash", "meta-llama/llama-4-maverick:free"];
   return null;
 }
@@ -58,8 +58,18 @@ export function mockCancel(id: string) {
   stopped.add(id);
 }
 
-export async function mockAsk(onEvent: (e: ChatEvent) => void, mode: "chat" | "cards" = "chat", id = "") {
+const LATEX = "Here it is:\n\n```latex\n\\mathcal{Z}_{\\kappa}(t) = \\int_{0}^{\\infty} \\frac{e^{-\\lambda s}\\sin(\\omega s)}{1+s^{2}}\\,ds\n```\n\nRendered:\n\n$$\\mathcal{Z}_{\\kappa}(t) = \\int_{0}^{\\infty} \\frac{e^{-\\lambda s}\\sin(\\omega s)}{1+s^{2}}\\,ds$$";
+
+export async function mockAsk(onEvent: (e: ChatEvent) => void, mode: "chat" | "cards" = "chat", id = "", request?: unknown) {
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  // For checks from the browser's console: what the last question sent.
+  (window as unknown as { lastAsk: unknown }).lastAsk = request;
+  const last = (request as { messages?: { content: string }[] } | undefined)?.messages?.at(-1)?.content ?? "";
+  if (/latex code block/i.test(last)) {
+    onEvent({ type: "delta", text: LATEX });
+    onEvent({ type: "done" });
+    return;
+  }
   if (mode === "cards") {
     await wait(900);
     if (stopped.has(id)) return;
@@ -75,3 +85,66 @@ export async function mockAsk(onEvent: (e: ChatEvent) => void, mode: "chat" | "c
   }
   onEvent({ type: "done" });
 }
+
+// Dictation, pretended: ?mockai&speech=ready starts with the model here, &mic=denied fails to
+// listen, &mic=silent hears nothing. The download takes a few seconds.
+const speechFlags = () => new URLSearchParams(location.search);
+const SPEECH_SIZE = 485_425_504;
+const speech = { installed: speechFlags().get("speech") === "ready", downloading: null as number | null, cancel: false, listening: false, partial: 0 };
+let meter: ReturnType<typeof setInterval> | null = null;
+
+export const mockDictation = {
+  status: () => ({ installed: speech.installed, downloading: speech.downloading, partial: speech.partial, size: SPEECH_SIZE, problem: null, listening: speech.listening }),
+  install(onProgress: (bytes: number) => void): Promise<void> {
+    speech.cancel = false;
+    speech.downloading = speech.partial;
+    return new Promise((resolve, reject) => {
+      const t = setInterval(() => {
+        if (speech.cancel) {
+          clearInterval(t);
+          speech.partial = speech.downloading ?? 0;
+          speech.downloading = null;
+          return reject("cancelled");
+        }
+        speech.downloading = Math.min(SPEECH_SIZE, (speech.downloading ?? 0) + 24_000_000);
+        onProgress(speech.downloading);
+        if (speech.downloading >= SPEECH_SIZE) {
+          clearInterval(t);
+          speech.downloading = null;
+          speech.partial = 0;
+          speech.installed = true;
+          resolve();
+        }
+      }, 200);
+    });
+  },
+  cancelInstall: async () => {
+    speech.cancel = true;
+  },
+  remove: async () => {
+    speech.installed = false;
+    speech.partial = 0;
+  },
+  async start(onHeard: (h: { kind: "level"; value: number } | { kind: "ended"; error: string | null }) => void) {
+    if (speechFlags().get("mic") === "denied")
+      throw "Sidelight isn't allowed to use the microphone. Turn it on in System Settings › Privacy & Security › Microphone, then try again.";
+    speech.listening = true;
+    let i = 0;
+    const silent = speechFlags().get("mic") === "silent";
+    meter = setInterval(() => {
+      i++;
+      onHeard({ kind: "level", value: silent ? 0 : Math.max(0, 0.45 + 0.35 * Math.sin(i / 3) * Math.sin(i / 11) + 0.1 * Math.random()) });
+    }, 60);
+  },
+  async stop(): Promise<string> {
+    if (meter) clearInterval(meter);
+    speech.listening = false;
+    if (speechFlags().get("mic") === "silent") throw "Nothing was heard. Check that the right microphone is on and not muted.";
+    await new Promise((r) => setTimeout(r, 1200));
+    return "What does the logarithm in the first integral change about the proof?";
+  },
+  async cancel() {
+    if (meter) clearInterval(meter);
+    speech.listening = false;
+  },
+};

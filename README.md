@@ -1,18 +1,23 @@
 # Sidelight
 
-A desktop app for reading research papers with an AI beside you, in the style of Ubuntu's Document Viewer. Built with Tauri 2, React and pdf.js; runs on Ubuntu, macOS and Windows.
+A desktop app for reading research papers and books with an AI beside you, in the style of Ubuntu's Document Viewer. Built with Tauri 2, React and pdf.js; runs on Ubuntu, macOS and Windows.
 
 ## What works now
 
-- Open a PDF (Ctrl+O, the button, or drop it on the window), or paste an arXiv link or number, a DOI or a PDF's address on the start page. Sidelight downloads the paper: from arXiv, or a free copy it finds through the DOI (OpenAlex, the publisher's page, OpenReview). When there's no free copy, it offers the publisher's page instead.
+- Open a PDF or an EPUB book (Ctrl+O, the button, or drop it on the window), or paste an arXiv link or number, a DOI or a PDF's address on the start page. Sidelight downloads the paper: from arXiv, or a free copy it finds through the DOI (OpenAlex, the publisher's page, OpenReview). When there's no free copy, it offers the publisher's page instead.
 - A library on the start page (Ctrl+T): recent papers with covers and how far you've read, opened where you left off.
+- EPUB books are laid out in pages, with their own styles, pictures and fonts, so everything below works for them too: highlights, notes, search, links and footnotes, thumbnails, the table of contents and the chat.
 - Several papers at once, in tabs (Ctrl+Tab or Ctrl+PageDown / Ctrl+PageUp to switch, Ctrl+W to close).
 - Continuous pages with selectable text, fit-to-width and zoom (Ctrl+= / Ctrl+− / Ctrl+0, or Ctrl+scroll).
 - Find in the paper (Ctrl+F; Enter and Shift+Enter, or Ctrl+G, step through the matches). Accents, case and line-end hyphens don't get in the way.
 - Hover a citation or a link to an equation or figure to see what it points to; click to go there, and **Back to page N** (Alt+←) to return. Links to arXiv or DOIs can open in Sidelight.
 - Select text to highlight it in five colours, add a note, ask about it, copy it or make flashcards from it. Click a highlight to change it.
+- Draw a box over an equation, a table, a figure or handwriting (the area button in the header, Ctrl+Shift+A, or Alt-drag) and the model gets a picture of it: ask about it, or have it written out as LaTeX, as a table (**Copy table** pastes into a spreadsheet) or as text. Code blocks in answers have their own **Copy** button.
+- Scanned pages work too: questions about a page with no text send a picture of it, and any drag on such a page draws a box.
 - Sidebar (F9) with page thumbnails, the outline, your notes and your flashcards (Ctrl+1 to Ctrl+4).
 - Chat panel (Ctrl+J): ask about the paper and get answers that cite its pages, with Markdown and LaTeX. Page citations jump to the page; web and paper sources open in your browser. Each paper keeps its chat and earlier chats.
+- Long books don't go to the model whole. It gets the table of contents and the chapter you're reading, and is told your page. Claude and Codex can search the rest of the book and read any pages they need, through a small tool server built into Sidelight that can read nothing but that book's text. With an API key, the passages that best match your question are sent along instead.
+- Dictate a question: press the mic in the chat box (Ctrl+Shift+D, ⇧⌘D on a Mac), speak, then press Done or Enter. Your words land in the box with punctuation, to check before you send them. Speech becomes text on your computer, never sent anywhere, by [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), which Sidelight downloads once (485 MB) the first time you use the mic. It understands English, Spanish and 23 other European languages, and finds the language by itself. It runs on the graphics chip of Apple silicon Macs and on the processor elsewhere, in a process of its own, so a problem in it can't close the app; Linux and Windows need a 2013 or newer processor (AVX2).
 - Keep an answer in your notes, or turn it into flashcards. The model writes the cards; you check and edit them before they're saved.
 - Review flashcards with spaced repetition (Again, Hard, Good, Easy; Space and 1–4 on the keyboard), for one paper or all of them.
 - Export a paper's highlights, notes, saved answers and cards as Markdown, and cards as a file Anki imports (File › Import), with math kept.
@@ -32,20 +37,20 @@ Everything stays on your computer, as JSON files in Sidelight's data folder:
 
 ## Install
 
-Download the file for your system from the [latest release](https://github.com/uncrayon/sidelight/releases/latest): a `.dmg` for macOS, the `-setup.exe` for Windows, or a `.deb`, `.rpm` or `.AppImage` for Linux. Sidelight checks for new versions when it starts and offers to restart into them.
+Download the file for your system from the [latest release](https://github.com/uncrayon/sidelight/releases/latest): a `.dmg` for macOS (12 Monterey or later, with Safari updated to 17.4 or later), the `-setup.exe` for Windows, or a `.deb`, `.rpm` or `.AppImage` for Linux. Sidelight checks for new versions when it starts and offers to restart into them.
 
 The Windows installer isn't signed yet, so Windows may say it protected your PC: choose **More info**, then **Run anyway**.
 
 ## Run it
 
-Needs Rust, Node.js 20+ and, on Linux, the WebKitGTK libraries listed in the [Tauri prerequisites](https://tauri.app/start/prerequisites/).
+Needs Rust, Node.js 20+, CMake and a C++ compiler (for the speech engine) and, on Linux, the WebKitGTK libraries listed in the [Tauri prerequisites](https://tauri.app/start/prerequisites/) and the ALSA headers (`sudo apt install libasound2-dev` on Ubuntu).
 
 ```bash
 npm install
 npm run tauri dev
 ```
 
-`npm run dev` alone serves the interface in a browser at http://localhost:1420, without window controls. In development, `?open=/dev-files/your.pdf` opens a PDF from the git-ignored `dev-files/` folder.
+`npm run dev` alone serves the interface in a browser at http://localhost:1420, without window controls. In development, `?open=/dev-files/your.pdf` (or `.epub`) opens a file from the git-ignored `dev-files/` folder.
 
 To measure scrolling in the real webview, put a PDF in `dev-files/` and run the benchmark. A window opens, scrolls the paper by itself, prints frame rates and blank-page time in the terminal, then closes:
 
@@ -61,7 +66,7 @@ Sidelight adds no cost of its own. In Settings → Models, connect any of:
 - **Codex** with your ChatGPT plan, through the [Codex CLI](https://developers.openai.com/codex/cli). Sign in once with `codex login`.
 - **API keys** for Google AI Studio, OpenRouter or DeepSeek, or any OpenAI-compatible endpoint, a local model server too. Keys are kept in the system keychain (GNOME Keyring / KWallet, macOS Keychain, Windows Credential Manager), never in a file.
 
-Each question runs `claude -p` or `codex exec` in an empty temporary folder, with no shell, no file tools and no access to your settings or plugins: only the model, and web search when it's on. The paper's text is sent with the question; a paper longer than the model takes is cut to the pages around the one you are reading.
+Each question runs `claude -p` or `codex exec` in an empty temporary folder, with no shell, no file tools and no access to your settings or plugins: only the model, and web search when it's on. The paper's text is sent with the question; a paper longer than the model takes is cut to the pages around the one you are reading. Pictures of boxed areas and scanned pages are drawn on your computer at no more than 1568 pixels across and about a megapixel, and only the newest eight in a chat are sent again. Not every API model can see pictures. Sidelight knows which can for Claude, Codex, Gemini and OpenRouter's models (the model picker marks the others **Text only**), and learns it for any other model the first time it's sent one. A model that can't see pictures gets the text of an area instead, and the box's menu, the chat box and the question all say so; on a scanned page with no text, the chat asks you to pick a model that can.
 
 To check a model from the terminal, this opens a paper in the real app, asks it a question, prints the answer and closes:
 
@@ -69,7 +74,13 @@ To check a model from the terminal, this opens a paper in the real app, asks it 
 VITE_ASK=/dev-files/your.pdf VITE_ASK_PROVIDER=codex npm run tauri dev
 ```
 
-`VITE_ASK_Q` sets the question. In a plain browser, `?mockai` stands in a pretend model so the chat and settings screens can be looked at.
+`VITE_ASK_Q` sets the question, `VITE_ASK_Q2` a follow-up in the same chat, and `VITE_ASK_AREA="x,y,w,h"` (fractions of the page) sends that area's picture with it. In a plain browser, `?mockai` stands in a pretend model so the chat and settings screens can be looked at; it pretends to dictate too (`&speech=ready` starts with the speech model in place, `&mic=denied` or `&mic=silent` shows those problems).
+
+To check dictation, this listens for 6 seconds in the real app (speak meanwhile), prints what it understood and closes. The speech model must be downloaded first, from Settings:
+
+```bash
+VITE_DICTATE=6 npm run tauri dev
+```
 
 ## Design
 
@@ -83,7 +94,7 @@ npx tauri icon design/logo.svg && rm -rf src-tauri/icons/android src-tauri/icons
 
 ## Releases
 
-`.github/workflows/release.yml` builds for Apple silicon and Intel Macs, Windows and Linux, signs and notarizes the Mac app when the Apple secrets are set, signs the update files, and puts it all in a draft release. On a public repository GitHub's runners cost nothing.
+`.github/workflows/release.yml` builds for Apple silicon and Intel Macs, Windows and Linux, signs and notarizes the Mac app, signs the update files, and puts it all in a draft release. On a public repository GitHub's runners cost nothing.
 
 ### Once
 
@@ -102,14 +113,22 @@ npx tauri icon design/logo.svg && rm -rf src-tauri/icons/android src-tauri/icons
    gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD
    ```
 
-   For macOS, five more secrets have Apple sign and notarize the app. Set all five or none: without them the Mac app gets an ad-hoc signature and macOS warns before opening it. You need a **Developer ID Application** certificate exported from Keychain Access as a `.p12` file with a password, and an App Store Connect API key with Developer access (App Store Connect > Users and Access > Integrations > Team Keys; Apple lets you download its `.p8` file only once). Both belong to your developer account, not to one app, so the ones from another app work here too.
+   For macOS, five more secrets have Apple sign and notarize the app. The build stops without them, because macOS refuses to open an app that isn't notarized. You need a **Developer ID Application** certificate exported from Keychain Access as a `.p12` file with a password, and an App Store Connect API key with Developer access (App Store Connect > Users and Access > Integrations > Team Keys; Apple lets you download its `.p8` file only once). Both belong to your developer account, not to one app, so the ones from another app work here too.
 
    ```bash
-   base64 < DeveloperID.p12 | gh secret set APPLE_CERTIFICATE
+   base64 -w0 < DeveloperID.p12 | gh secret set APPLE_CERTIFICATE   # on a Mac: base64 -i DeveloperID.p12 | …
    gh secret set APPLE_CERTIFICATE_PASSWORD
    gh secret set APPLE_API_ISSUER   # the Issuer ID above the keys table
    gh secret set APPLE_API_KEY      # the key's Key ID
    gh secret set APPLE_API_KEY_P8 < AuthKey_KEYID.p8
+   ```
+
+   No Mac at hand? Make the certificate's key and request with OpenSSL, upload `devid.csr` at developer.apple.com > Certificates > + > Developer ID Application (G2 Sub-CA; only the account holder can), download the `.cer`, then pack both into the `.p12`. The `-certpbe`, `-keypbe` and `-macalg` options keep it readable by macOS's `security` tool:
+
+   ```bash
+   openssl req -new -newkey rsa:2048 -nodes -keyout devid.key -out devid.csr -subj "/CN=Your Name/C=US"
+   openssl x509 -inform DER -in developerID_application.cer -out devid.pem
+   openssl pkcs12 -export -inkey devid.key -in devid.pem -out DeveloperID.p12 -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1
    ```
 
 3. Installed apps download updates from this repository's releases, so the repository has to be public before the first release that people install.
@@ -124,13 +143,22 @@ git tag v0.2.0
 git push origin main v0.2.0
 ```
 
+Before tagging, a dry run builds, signs, notarizes and checks everything without making a release; the files stay with the run for a week, to try:
+
+```bash
+gh workflow run release.yml --ref main -f dry_run=true
+```
+
 The version lives in `package.json`; `tauri.conf.json` reads it from there. When the workflow finishes, open the draft release on GitHub, try the downloads, and publish it. Installed apps offer the update on their next start.
 
 ## Layout
 
-- `src-tauri/` — the Rust side: window setup, the `read_pdf` command, which only reads PDF files, and `src/ai/`, which runs the models (Claude and Codex command-line tools, OpenAI-compatible APIs), keeps settings and keys, and streams answers.
+- `src-tauri/` — the Rust side: window setup, the `read_document` command, which only reads PDF and EPUB files, and `src/ai/`, which runs the models (Claude and Codex command-line tools, OpenAI-compatible APIs), keeps settings and keys, and streams answers.
+- `src-tauri/src/book.rs` — a long book's text, searched (BM25) for the model: `sidelight --book-server <file>` serves it to Claude and Codex as `search_book` and `read_pages` over MCP.
+- `src-tauri/src/dictation/` — dictation: the microphone (`record.rs`, with cpal), the speech model's download (`model.rs`) and the speech engine ([transcribe-cpp](https://crates.io/crates/transcribe-cpp)), which runs as `sidelight --dictation-worker <model>` so a crash in it can't close the app (`engine.rs`).
 - `src-tauri/src/library.rs` — saving documents, downloading papers from arXiv, DOIs and web addresses, and saving exports.
-- `src/lib/` — pdf.js loading, file opening, platform detection, the model commands (`ai.ts`) and the paper's text (`paperText.ts`).
+- `src/lib/` — pdf.js loading, file opening, platform detection, the model commands (`ai.ts`) and what the model is given to read (`paperText.ts`).
+- `src/lib/document.ts`, `epub.ts`, `zip.ts` — one interface over PDFs and EPUBs; EPUBs are unzipped, cleaned (no scripts, forms or outside requests) and laid out in fixed-size pages, one CSS column per page.
 - `src/lib/docs.ts`, `library.ts`, `paperData.ts`, `cards.ts` — what's saved: the library, each paper's notes and chats, and flashcards with their schedule.
 - `src/lib/geometry.ts`, `links.ts` — where text sits on the page: highlights, search matches and what links point to.
 - `src/lib/exporting.ts` — Markdown and Anki exports.
@@ -141,3 +169,5 @@ The version lives in `package.json`; `tauri.conf.json` reads it from there. When
 ## License
 
 GNU General Public License v3.0 or later. See [LICENSE](LICENSE).
+
+Dictation uses NVIDIA's [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), as converted to GGUF and quantized by [handy-computer](https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf). It is downloaded by the app, not shipped with it.

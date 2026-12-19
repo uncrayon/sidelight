@@ -17,10 +17,10 @@ export function EmptyState({ dragging, loading, error, onOpen }: Props) {
           {error}
         </p>
       ) : (
-        <p>Drop a PDF here, or choose one from your computer.</p>
+        <p>Drop a PDF or EPUB here, or choose one from your computer.</p>
       )}
       <button className="sr-btn sr-btn-pill sr-btn-suggested" onClick={onOpen} disabled={loading}>
-        Open a PDF…
+        Open a file…
       </button>
     </main>
   );

@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, Check, ChevronLeft, Copy, KeyRound, LoaderCircle, Plus, RefreshCw, Server, Terminal, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, ChevronLeft, Copy, Download, KeyRound, LoaderCircle, Mic, Plus, RefreshCw, Server, Terminal, Trash2 } from "lucide-react";
 import { ai, errorText, type Overview, type Provider } from "../lib/ai";
 import type { Platform } from "../lib/platform";
 import { openExternal } from "./Answer";
 import { WindowControls } from "./WindowControls";
 import { appVersion, canUpdate, findUpdate, type Update } from "../lib/updates";
+import { cancelSpeechDownload, dictation, downloadSpeech, MB, refreshSpeech, removeSpeech, useSpeech } from "../lib/dictation";
+import { DICTATE_KEYS } from "./Dictation";
 
 interface Props {
   platform: Platform;
@@ -152,6 +154,15 @@ export function SettingsView({ platform, overview, onChanged, onBack, onUpdate }
                     }}
                   />
                 </li>
+              </ul>
+            </>
+          )}
+
+          {dictation.available() && (
+            <>
+              <span className="sr-group-label">Dictation</span>
+              <ul className="sr-list">
+                <SpeechRow />
               </ul>
             </>
           )}
@@ -475,6 +486,74 @@ function AddProvider({ onChanged }: { onChanged: () => Promise<void> }) {
           Add provider
         </button>
       </span>
+    </li>
+  );
+}
+
+/** The speech model behind the mic: where it stands, and a way to free its space. */
+function SpeechRow() {
+  const { status, error } = useSpeech();
+  useEffect(() => {
+    void refreshSpeech();
+  }, []);
+  if (!status) return null;
+  const credit = (
+    <>
+      <a href="https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3" onClick={(e) => (e.preventDefault(), openExternal("https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3"))}>
+        Parakeet TDT 0.6B v3
+      </a>{" "}
+      by NVIDIA,{" "}
+      <a href="https://creativecommons.org/licenses/by/4.0/" onClick={(e) => (e.preventDefault(), openExternal("https://creativecommons.org/licenses/by/4.0/"))}>
+        CC BY 4.0
+      </a>
+    </>
+  );
+  let subtitle;
+  let action = null;
+  if (status.problem) subtitle = status.problem;
+  else if (status.downloading !== null) {
+    subtitle = `Downloading, ${MB(status.downloading)} of ${MB(status.size)} MB…`;
+    action = (
+      <button className="sr-btn" onClick={() => void cancelSpeechDownload()}>
+        Cancel
+      </button>
+    );
+  } else if (status.installed) {
+    subtitle = (
+      <>
+        {credit} · {MB(status.size)} MB on this computer. Press the mic in the chat box or {DICTATE_KEYS}.
+      </>
+    );
+    action = (
+      <button className="sr-btn" onClick={() => void removeSpeech()}>
+        <Trash2 />
+        Remove
+      </button>
+    );
+  } else {
+    subtitle = (
+      <>
+        {credit} · {MB(status.size)} MB, downloaded once. Speech is turned into text on this computer and never sent.
+      </>
+    );
+    action = (
+      <button className="sr-btn" onClick={() => void downloadSpeech()}>
+        <Download />
+        {status.partial > 0 ? "Carry on" : "Download"}
+      </button>
+    );
+  }
+  return (
+    <li className="sr-row">
+      <span className="sr-row-icon">
+        <Mic />
+      </span>
+      <span className="sr-row-text">
+        <span>Speech model</span>
+        <span className="sr-row-subtitle">{subtitle}</span>
+        {error && <span className="sr-row-subtitle settings-error">{error}</span>}
+      </span>
+      {action}
     </li>
   );
 }

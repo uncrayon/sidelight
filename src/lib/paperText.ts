@@ -1,53 +1,141 @@
-import type { PDFDocumentProxy } from "./pdf";
-import type { PaperContext } from "./ai";
+import { ai, type PaperContext, type Provider } from "./ai";
+import { inTauri } from "./platform";
+import { outlineOf, textsOf, type LoadedPaper, type OutlineEntry } from "./document";
 
-/** Text of every page, read once per paper. */
-const cache = new WeakMap<PDFDocumentProxy, Promise<string[]>>();
+/**
+ * A document this long or longer is a book: it's not sent whole with every question. The model
+ * gets its contents and the pages around where the reader is, and searches the rest.
+ * 200,000 characters is about 50,000 tokens, a long paper with its appendices.
+ */
+export const WHOLE_CHARS = 200_000;
+/** Pages around the reader sent with a book: about 10,000 tokens. */
+const WINDOW_CHARS = 40_000;
+/** The table of contents sent with a book, at most. */
+const CONTENTS_CHARS = 10_000;
 
-export function pageTexts(doc: PDFDocumentProxy): Promise<string[]> {
-  let texts = cache.get(doc);
-  if (!texts) {
-    texts = (async () => {
-      const out: string[] = [];
-      for (let i = 1; i <= doc.numPages; i++) {
-        const page = await doc.getPage(i);
-        const content = await page.getTextContent();
-        let text = "";
-        for (const item of content.items) {
-          if (!("str" in item)) continue;
-          text += item.str + (item.hasEOL ? "\n" : "");
-        }
-        out.push(text.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim());
-      }
-      return out;
-    })();
-    cache.set(doc, texts);
-  }
-  return texts;
-}
+const block = (texts: string[], i: number) => `[Page ${i + 1}]\n${texts[i]}\n`;
+
+export const hasText = (texts: string[]) => texts.some((t) => t.trim());
 
 /**
  * The paper as one text with [Page N] markers, N counting from the first page as the viewer
- * does. A paper longer than the provider takes is cut to the pages around `focus`.
+ * does. A paper longer than `maxChars` is cut to the pages around `focus`.
  */
 export function paperContext(title: string, texts: string[], maxChars: number, focus: number): PaperContext {
-  const block = (i: number) => `[Page ${i + 1}]\n${texts[i]}\n`;
-  const total = texts.reduce((n, _, i) => n + block(i).length, 0);
+  const total = texts.reduce((n, _, i) => n + block(texts, i).length, 0);
   if (total <= maxChars) {
-    return { title, text: texts.map((_, i) => block(i)).join("\n"), pages: texts.length, partial: false };
+    return { title, text: texts.map((_, i) => block(texts, i)).join("\n"), pages: texts.length, partial: false };
   }
-  // Grow outward from the focus page, then keep page order.
+  const chosen = around(texts, focus, focus, [0, texts.length - 1], maxChars);
+  return { title, text: chosen.map((i) => block(texts, i)).join("\n"), pages: texts.length, partial: true };
+}
+
+/** Pages from `start` outward within `range`, always with `focus`, up to `maxChars`; in page order. */
+function around(texts: string[], start: number, focus: number, [lo, hi]: [number, number], maxChars: number): number[] {
   const chosen = new Set<number>();
   let used = 0;
-  for (let d = 0; d < texts.length; d++) {
-    for (const i of d === 0 ? [focus] : [focus - d, focus + d]) {
-      if (i < 0 || i >= texts.length) continue;
-      const len = block(i).length;
-      if (used + len > maxChars) continue;
-      chosen.add(i);
-      used += len;
+  const take = (i: number) => {
+    if (i < lo || i > hi || chosen.has(i)) return;
+    const len = block(texts, i).length;
+    if (used + len > maxChars && chosen.size) return;
+    chosen.add(i);
+    used += len;
+  };
+  take(Math.min(hi, Math.max(lo, focus)));
+  for (let d = 0; d <= hi - lo; d++) for (const i of d === 0 ? [start] : [start - d, start + d]) take(i);
+  return [...chosen].sort((a, b) => a - b);
+}
+
+/**
+ * The chapter `focus` is in, as first and last page: from the last outline entry at or before it,
+ * at the top level that has several entries (a book's lone title entry isn't a chapter), to
+ * just before the next.
+ */
+export function chapterOf(outline: OutlineEntry[] | null, focus: number, pages: number): [number, number] | null {
+  const marks = (outline ?? []).filter((e) => e.pageIndex !== null && e.pageIndex < pages);
+  const levels = [...new Set(marks.map((e) => e.level))].sort((a, b) => a - b);
+  const level = levels.find((l) => marks.filter((e) => e.level === l).length >= 3);
+  if (level === undefined) return null;
+  const starts = [...new Set(marks.filter((e) => e.level <= level).map((e) => e.pageIndex as number))].sort((a, b) => a - b);
+  let first = 0;
+  let last = pages - 1;
+  for (const p of starts) {
+    if (p <= focus) first = p;
+    else {
+      last = p - 1;
+      break;
     }
   }
-  const text = [...chosen].sort((a, b) => a - b).map(block).join("\n");
-  return { title, text, pages: texts.length, partial: true };
+  return [first, Math.max(first, last)];
+}
+
+/** The outline as an indented list with pages, dropping the deepest levels until it fits. */
+export function contentsText(outline: OutlineEntry[] | null): string {
+  let entries = (outline ?? []).filter((e) => e.title.trim());
+  const line = (e: OutlineEntry) =>
+    `${"  ".repeat(Math.max(0, e.level - 1))}- ${e.title.trim().replace(/\s+/g, " ")}${e.pageIndex !== null ? ` (p. ${e.pageIndex + 1})` : ""}`;
+  for (;;) {
+    const text = entries.map(line).join("\n");
+    if (text.length <= CONTENTS_CHARS) return text;
+    const deepest = Math.max(...entries.map((e) => e.level));
+    const fewer = entries.filter((e) => e.level < deepest);
+    if (!fewer.length || deepest <= 1) return text.slice(0, CONTENTS_CHARS);
+    entries = fewer;
+  }
+}
+
+/**
+ * A book's pages around the reader: the chapter if it fits, else pages around a spot that moves
+ * in steps of six pages, so a chat keeps the same context while the reader turns a page or two.
+ */
+export function bookWindow(texts: string[], outline: OutlineEntry[] | null, focus: number, maxChars = WINDOW_CHARS): number[] {
+  const n = texts.length;
+  const range = chapterOf(outline, focus, n) ?? [0, n - 1];
+  let chars = 0;
+  for (let i = range[0]; i <= range[1]; i++) chars += block(texts, i).length;
+  if (chars <= maxChars) return Array.from({ length: range[1] - range[0] + 1 }, (_, k) => range[0] + k);
+  const spot = Math.min(range[1], range[0] + Math.round((focus - range[0]) / 6) * 6);
+  return around(texts, spot, focus, range, maxChars);
+}
+
+const stored = new Map<string, Promise<boolean>>();
+
+/** Hands a book's text to the app, which keeps it for the model to search. Once per book. */
+function storeBook(id: string, title: string, texts: string[]): Promise<boolean> {
+  if (!inTauri()) return Promise.resolve(false);
+  let done = stored.get(id);
+  if (!done) {
+    done = ai.storeBook(id, title, texts).then(
+      () => true,
+      (e) => {
+        console.error(e);
+        stored.delete(id);
+        return false;
+      },
+    );
+    stored.set(id, done);
+  }
+  return done;
+}
+
+/**
+ * What a question about the paper or book sends: all of it when it's short enough, else the
+ * book's contents and the pages around `focus`, with its whole text kept for searching.
+ */
+export async function documentContext(paper: LoadedPaper, provider: Provider, focus: number): Promise<{ context: PaperContext; texts: string[] }> {
+  const texts = await textsOf(paper);
+  const title = paper.title ?? paper.fileName;
+  const isBook = paper.kind === "epub";
+  const total = texts.reduce((n, _, i) => n + block(texts, i).length, 0);
+  const whole = Math.min(provider.maxPaperChars, WHOLE_CHARS);
+  if (total <= whole) {
+    const context = paperContext(title, texts, whole, focus);
+    return { context: { ...context, kind: isBook ? "book" : "paper" }, texts };
+  }
+  const outline = await outlineOf(paper).catch(() => []);
+  const pages = bookWindow(texts, outline, focus);
+  const contents = contentsText(outline);
+  const text = `${contents ? `Contents:\n${contents}\n\n` : ""}${pages.map((i) => block(texts, i)).join("\n")}`;
+  const kept = await storeBook(paper.id, title, texts);
+  return { context: { title, text, pages: texts.length, partial: true, kind: "book", book: kept ? paper.id : null }, texts };
 }

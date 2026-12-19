@@ -6,7 +6,8 @@ interface Props {
   overview: Overview;
   provider: Provider | null;
   onProvider: (id: string) => void;
-  onModel: (model: string | null) => void;
+  /** A model, or null for the default, with whether it can see pictures when that's known. */
+  onModel: (model: string | null, pictures: boolean | null) => void;
   onEffort: (effort: string | null) => void;
   onSettings: () => void;
   onDismiss: () => void;
@@ -73,7 +74,7 @@ export function ModelPicker({ overview, provider, onProvider, onModel, onEffort,
   const custom = provider?.model && choices && !choices.some((c) => c.id === provider.model) ? provider.model : null;
 
   const pickModel = (c: ModelChoice | null) => {
-    onModel(c?.id ?? null);
+    onModel(c?.id ?? null, c ? c.pictures : isApi ? null : (fallback?.pictures ?? true));
     const levels = c?.efforts ?? fallback?.efforts ?? [];
     if (provider?.effort && !levels.includes(provider.effort)) onEffort(null);
   };
@@ -119,7 +120,7 @@ export function ModelPicker({ overview, provider, onProvider, onModel, onEffort,
                 </button>
               )}
               {custom && !q && (
-                <button className="menu-item picker-item" role="menuitemradio" aria-checked onClick={() => onModel(custom)}>
+                <button className="menu-item picker-item" role="menuitemradio" aria-checked onClick={() => onModel(custom, provider.pictures)}>
                   <span className="picker-text">
                     <span>{custom}</span>
                     <small>Set in Settings</small>
@@ -133,6 +134,11 @@ export function ModelPicker({ overview, provider, onProvider, onModel, onEffort,
                     <span>{c.label}</span>
                     {c.description && <small>{c.description}</small>}
                   </span>
+                  {c.pictures === false && (
+                    <span className="picker-badge" title="Can't see pictures: gets only the text of areas and scanned pages">
+                      Text only
+                    </span>
+                  )}
                   {c.id === provider.model && <Check />}
                 </button>
               ))}

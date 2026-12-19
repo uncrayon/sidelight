@@ -3,9 +3,9 @@
 //   VITE_LIBRARY_PROBE=1 npm run tauri dev
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { readPdfPath } from "../lib/files";
+import { readDocumentPath } from "../lib/files";
 import { fetchPaper } from "../lib/library";
-import { loadPaper } from "../lib/pdf";
+import { openDocument, closeDocument } from "../lib/document";
 
 const log = (...a: unknown[]) => console.warn("[library]", ...a);
 
@@ -32,10 +32,10 @@ export async function runLibraryProbe() {
         continue;
       }
       downloaded.push(got.path);
-      const file = await readPdfPath(got.path);
-      const paper = await loadPaper(file.data, file.name);
+      const file = await readDocumentPath(got.path);
+      const paper = await openDocument(file.data, file.name, "probe");
       log(input, `→ ${got.kind} ${got.reference} in ${ms} ms: "${got.title}", ${paper.sizes.length} pages, file ${file.name}`);
-      paper.doc.loadingTask.destroy();
+      closeDocument(paper);
     }
   } catch (e) {
     log("FAILED", String((e as Error)?.message ?? e));

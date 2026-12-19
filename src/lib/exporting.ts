@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Card } from "./cards";
 import { sourceLabel, type PaperEntry } from "./library";
-import { byPosition, type PaperDoc } from "./paperData";
+import { byPosition, quoteText, type PaperDoc } from "./paperData";
 import { inTauri } from "./platform";
 
 /** Asks where to save, then writes. Resolves with where it went, or null if cancelled. */
@@ -46,7 +46,7 @@ export function paperMarkdown(entry: Pick<PaperEntry, "title" | "fileName" | "so
     out.push("## Saved answers", "");
     for (const a of doc.answers) {
       out.push(`### ${a.question.replace(/\s+/g, " ").trim()}`, "");
-      if (a.quote) out.push(`${quote(a.quote.text)}${page(a.quote.page)}`, "");
+      if (a.quote) out.push(`${quote(quoteText(a.quote))}${page(a.quote.page)}`, "");
       out.push(a.answer.trim(), "", `*${a.model}*`, "");
     }
   }

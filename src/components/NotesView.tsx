@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Download, Layers, MessageSquare, Sparkles, Trash2 } from "lucide-react";
-import { byPosition, firstCitedPage, type Highlight, type PaperDoc, type Quote, type SavedAnswer } from "../lib/paperData";
+import { byPosition, firstCitedPage, quoteText, type Highlight, type PaperDoc, type Quote, type SavedAnswer } from "../lib/paperData";
 import { Answer } from "./Answer";
 
 interface Props {
@@ -143,7 +143,7 @@ function AnswerNote({ a, onJump, onDeleteAnswer, onCardsFromAnswer }: Props & { 
         </span>
       </div>
       <strong className="note-question">{a.question}</strong>
-      {a.quote && <p className="sr-note-quote note-quote-small">{a.quote.text}</p>}
+      {a.quote && <p className="sr-note-quote note-quote-small">{quoteText(a.quote)}</p>}
       <div className="note-answer" data-clamped={long && !open ? true : undefined}>
         <Answer text={a.answer} onJump={(i) => onJump(i)} />
       </div>

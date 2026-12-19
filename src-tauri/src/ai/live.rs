@@ -16,7 +16,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 use super::cli::{self, Ask, Scratch};
 use super::events::{AppServerStream, ChatEvent, ClaudeStream, ErrorKind, codex_error, error};
-use super::prompt::{self, Message, Paper};
+use super::prompt::{self, Message, Paper, Picture};
 
 /// Prompt caches last minutes, so a chat left alone this long gives back its process.
 const IDLE: Duration = Duration::from_secs(20 * 60);
@@ -51,6 +51,10 @@ pub struct Question<'a> {
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
     pub web: bool,
+    /// How the model gets at the rest of a long document.
+    pub reach: prompt::Reach,
+    /// A long document's text, for the book tools.
+    pub book: Option<&'a Path>,
 }
 
 #[derive(Default)]
@@ -63,7 +67,7 @@ struct Live {
     /// The provider, model, instructions and paper the process was started with.
     fingerprint: u64,
     /// The chat as the process has it: each question and answer so far.
-    history: Vec<(String, String)>,
+    history: Vec<(String, String, usize)>,
     used: Instant,
     conn: Conn,
 }
@@ -108,16 +112,22 @@ async fn sweep(chats: Weak<Chats>) {
 /// Returns false, having done nothing, when Codex can't be started safely this way; the caller
 /// then asks the one-off way.
 pub async fn ask(chats: &Arc<Chats>, q: Question<'_>, emit: &mut (dyn FnMut(ChatEvent) + Send)) -> Result<bool, ChatEvent> {
-    let Some((last, prior)) = q.messages.split_last() else { return Err(error("There's no question to answer.", ErrorKind::Other)) };
+    let Some((_, prior)) = q.messages.split_last() else { return Err(error("There's no question to answer.", ErrorKind::Other)) };
     let fingerprint = fingerprint(&q);
+    let pics = prompt::pictures(q.messages);
+    let last_index = q.messages.len() - 1;
     let mut retried = false;
     loop {
-        let (mut live, text, reused) = match chats.take(q.chat) {
-            Some(l) if l.fingerprint == fingerprint && l.history == turns(prior) => (l, last.content.trim().to_string(), true),
+        // A follow-up sends its own pictures; a new process gets the whole chat's.
+        let (mut live, text, sent, reused) = match chats.take(q.chat) {
+            Some(l) if l.fingerprint == fingerprint && l.history == turns(prior) => {
+                let mine: Vec<Picture> = pics.iter().filter(|p| p.message == last_index).cloned().collect();
+                (l, prompt::with_picture_notes(q.messages, last_index, &pics), mine, true)
+            }
             _ => match start(&q).await? {
                 Some(conn) => {
                     let live = Live { fingerprint, history: vec![], used: Instant::now(), conn };
-                    (live, prompt::transcript(q.paper, q.messages), false)
+                    (live, prompt::transcript(q.paper, q.reach, q.messages), pics.clone(), false)
                 }
                 None => return Ok(false),
             },
@@ -128,7 +138,7 @@ pub async fn ask(chats: &Arc<Chats>, q: Question<'_>, emit: &mut (dyn FnMut(Chat
         let mut heard = false;
         let result = live
             .conn
-            .turn(&text, &mut |e| {
+            .turn(&text, &sent, &mut |e| {
                 heard = true;
                 match &e {
                     ChatEvent::Delta { text } => answer.push_str(text),
@@ -150,7 +160,7 @@ pub async fn ask(chats: &Arc<Chats>, q: Question<'_>, emit: &mut (dyn FnMut(Chat
         }
         if !failed {
             live.history = turns(q.messages);
-            live.history.push(("assistant".into(), answer.trim().to_string()));
+            live.history.push(("assistant".into(), answer.trim().to_string(), 0));
             live.used = Instant::now();
             chats.put(q.chat, live);
         }
@@ -158,21 +168,22 @@ pub async fn ask(chats: &Arc<Chats>, q: Question<'_>, emit: &mut (dyn FnMut(Chat
     }
 }
 
-/// A chat as (role, text) pairs, the way both sides can compare it.
-fn turns(messages: &[Message]) -> Vec<(String, String)> {
+/// A chat as (role, text, pictures) the way both sides can compare it. Only how many pictures
+/// a message had counts: the app stops sending old ones, which the process has already seen.
+fn turns(messages: &[Message]) -> Vec<(String, String, usize)> {
     messages
         .iter()
         .map(|m| {
             let role = if m.role == "assistant" { "assistant" } else { "user" };
-            (role.to_string(), m.content.trim().to_string())
+            (role.to_string(), m.content.trim().to_string(), m.images.len())
         })
         .collect()
 }
 
 fn fingerprint(q: &Question<'_>) -> u64 {
     let mut h = DefaultHasher::new();
-    (q.cli, q.model, q.effort, q.web, q.system).hash(&mut h);
-    (&q.paper.title, &q.paper.text, q.paper.pages, q.paper.partial).hash(&mut h);
+    (q.cli, q.model, q.effort, q.web, q.system, q.reach, q.book).hash(&mut h);
+    (&q.paper.title, &q.paper.text, q.paper.pages, q.paper.partial, &q.paper.book).hash(&mut h);
     h.finish()
 }
 
@@ -181,13 +192,16 @@ async fn start(q: &Question<'_>) -> Result<Option<Conn>, ChatEvent> {
     match q.cli {
         Cli::Claude => {
             let bin = cli::find_claude().await?;
-            let ask = Ask { system: q.system, prompt: "", model: q.model, effort: q.effort, web: q.web };
+            let ask = Ask { system: q.system, prompt: "", model: q.model, effort: q.effort, web: q.web, book: q.book, images: &[] };
             let cmd = cli::claude_command(&bin, &scratch, &ask, true)?;
             Ok(Some(Conn::spawn(cmd, Cli::Claude, scratch)?))
         }
         Cli::Codex => {
             let bin = cli::find_codex().await?;
-            let Some(flags) = codex_flags(&bin).await else { return Ok(None) };
+            let Some(mut flags) = codex_flags(&bin).await else { return Ok(None) };
+            if let Some(book) = q.book {
+                flags.extend(cli::codex_book_flags(book)?);
+            }
             let mut cmd = cli::command(&bin);
             cmd.args(&flags).arg("app-server").current_dir(&scratch.work);
             let mut conn = Conn::spawn(cmd, Cli::Codex, scratch)?;
@@ -209,6 +223,8 @@ pub struct CodexModel {
     pub efforts: Vec<String>,
     pub default_effort: Option<String>,
     pub is_default: bool,
+    /// Whether it can see pictures, when Codex says.
+    pub pictures: Option<bool>,
 }
 
 /// The models Codex offers, asked from its app server; empty when it can't be asked safely.
@@ -245,6 +261,7 @@ pub async fn codex_models() -> Vec<CodexModel> {
                         .unwrap_or_default(),
                     default_effort: m["defaultReasoningEffort"].as_str().map(String::from),
                     is_default: m["isDefault"] == true,
+                    pictures: m["inputModalities"].as_array().or(m["input_modalities"].as_array()).map(|i| i.iter().any(|v| v == "image")),
                 })
                 .collect()
         })
@@ -286,6 +303,8 @@ struct Conn {
     /// Codex: the conversation, and the last request id used.
     thread: String,
     last_id: u64,
+    /// Pictures written for Codex so far, to keep their file names apart.
+    pictures: usize,
 }
 
 impl Conn {
@@ -298,7 +317,7 @@ impl Conn {
             .map_err(|e| error(format!("Could not start the model's app: {e}"), ErrorKind::Other))?;
         let stdin = child.stdin.take().expect("piped stdin");
         let lines = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
-        Ok(Conn { cli, _child: child, stdin, lines, scratch, thread: String::new(), last_id: 0 })
+        Ok(Conn { cli, _child: child, stdin, lines, scratch, thread: String::new(), last_id: 0, pictures: 0 })
     }
 
     fn gone(&self) -> ChatEvent {
@@ -377,10 +396,10 @@ impl Conn {
         Ok(())
     }
 
-    async fn turn(&mut self, text: &str, emit: &mut (dyn FnMut(ChatEvent) + Send)) -> Result<(), ChatEvent> {
+    async fn turn(&mut self, text: &str, pics: &[Picture], emit: &mut (dyn FnMut(ChatEvent) + Send)) -> Result<(), ChatEvent> {
         match self.cli {
             Cli::Claude => {
-                self.send(json!({ "type": "user", "message": { "role": "user", "content": text } })).await?;
+                self.send(cli::user_message(prompt::claude_content(text, pics))).await?;
                 let mut parser = ClaudeStream::default();
                 while !parser.finished {
                     for e in parser.feed(&self.next_line().await?) {
@@ -389,7 +408,13 @@ impl Conn {
                 }
             }
             Cli::Codex => {
-                let input = json!([{ "type": "text", "text": text }]);
+                let mut input = vec![json!({ "type": "text", "text": text })];
+                for p in pics {
+                    self.pictures += 1;
+                    let path = self.scratch.picture(p, self.pictures)?;
+                    input.push(json!({ "type": "text", "text": format!("Image {}:", p.number) }));
+                    input.push(json!({ "type": "localImage", "path": path }));
+                }
                 let id = self.request("turn/start", json!({ "threadId": self.thread, "input": input })).await?;
                 let mut parser = AppServerStream::default();
                 while !parser.finished {
@@ -419,7 +444,7 @@ mod tests {
     use super::*;
 
     fn msg(role: &str, content: &str) -> Message {
-        Message { role: role.into(), content: content.into() }
+        Message { role: role.into(), content: content.into(), ..Default::default() }
     }
 
     #[test]
@@ -429,9 +454,9 @@ mod tests {
 
     #[test]
     fn fingerprint_changes_with_model_web_and_paper() {
-        let paper = Paper { title: "T".into(), text: "[Page 1]\nx".into(), pages: 1, partial: false };
+        let paper = Paper { title: "T".into(), text: "[Page 1]\nx".into(), pages: 1, partial: false, kind: None, book: None };
         let other = Paper { text: "[Page 1]\ny".into(), ..paper.clone() };
-        let q = |cli, model, web, paper| Question { cli, chat: "c", system: "s", paper, messages: &[], model, effort: None, web };
+        let q = |cli, model, web, paper| Question { cli, chat: "c", system: "s", paper, messages: &[], model, effort: None, web, reach: prompt::Reach::Whole, book: None };
         let base = fingerprint(&q(Cli::Claude, None, false, &paper));
         assert_eq!(base, fingerprint(&q(Cli::Claude, None, false, &paper)));
         assert_ne!(base, fingerprint(&q(Cli::Codex, None, false, &paper)));
@@ -446,14 +471,14 @@ mod tests {
     fn keeps_the_chat(cli: Cli) {
         tauri::async_runtime::block_on(async {
             let chats = Arc::new(Chats::default());
-            let paper = Paper { title: "Note".into(), text: "[Page 1]\nThe Zorblax constant equals 417.".into(), pages: 1, partial: false };
+            let paper = Paper { title: "Note".into(), text: "[Page 1]\nThe Zorblax constant equals 417.".into(), pages: 1, partial: false, kind: None, book: None };
             let system = "Answer from the paper in a few words. The paper is inside <paper> tags.";
             let ask_once = |messages: Vec<Message>| {
                 let chats = chats.clone();
                 let paper = paper.clone();
                 async move {
                     let mut answer = String::new();
-                    let q = Question { cli, chat: "t", system, paper: &paper, messages: &messages, model: None, effort: Some("low"), web: false };
+                    let q = Question { cli, chat: "t", system, paper: &paper, messages: &messages, model: None, effort: Some("low"), web: false, reach: prompt::Reach::Whole, book: None };
                     let used = ask(&chats, q, &mut |e| match e {
                         ChatEvent::Delta { text } => answer.push_str(&text),
                         ChatEvent::Replace { text } => answer = text,
@@ -477,6 +502,131 @@ mod tests {
             assert!(a2.contains("834"), "{a2}");
             assert_eq!(pid1, pid2, "the follow-up started a new process");
         });
+    }
+
+    /// A fact only on page 212 of a 300-page book, with pages 1–3 in the prompt: the model has
+    /// to find it with the book tools. Build the app first, then run with:
+    /// SIDELIGHT_BOOK_SERVER=target/debug/sidelight cargo test -- --ignored finds_in_the_book --nocapture
+    fn finds_in_the_book(cli: Cli) {
+        tauri::async_runtime::block_on(async {
+            let dir = std::env::temp_dir().join(format!("sidelight-book-test-{}-{cli:?}", std::process::id()));
+            let mut pages: Vec<String> = (1..=300).map(|i| format!("Page {i} of a long story about ships, harbours and the weather at sea.")).collect();
+            pages[211] = "In the archive, Dr. Quill measured the Zorblax constant: it equals 417.".into();
+            let path = crate::book::store(&dir, "test", &crate::book::BookText { title: "Sea Tales".into(), pages: pages.clone() }).unwrap();
+            let text = (0..3).map(|i| format!("[Page {}]\n{}\n", i + 1, pages[i])).collect::<Vec<_>>().join("\n");
+            let paper = Paper { title: "Sea Tales".into(), text, pages: 300, partial: true, kind: Some("book".into()), book: Some("test".into()) };
+            let system = prompt::system(false, "book", prompt::Reach::Tools);
+            let messages = vec![msg("user", "What does the Zorblax constant equal, and on which page is it? Answer in one short sentence.")];
+            let chats = Arc::new(Chats::default());
+            let mut answer = String::new();
+            let mut statuses = vec![];
+            let q = Question { cli, chat: "b", system: &system, paper: &paper, messages: &messages, model: None, effort: Some("low"), web: false, reach: prompt::Reach::Tools, book: Some(&path) };
+            let used = ask(&chats, q, &mut |e| match e {
+                ChatEvent::Delta { text } => answer.push_str(&text),
+                ChatEvent::Replace { text } => answer = text,
+                ChatEvent::Status { text } => statuses.push(text),
+                ChatEvent::Error { message, .. } => panic!("{message}"),
+                _ => {}
+            })
+            .await
+            .unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            println!("{cli:?} statuses: {statuses:?}\nanswer: {answer}");
+            assert!(used);
+            assert!(answer.contains("417") && answer.contains("212"), "{answer}");
+            assert!(statuses.iter().any(|s| s.contains("book") || s.contains("page")), "{statuses:?}");
+        });
+    }
+
+    fn png_url(bytes: &[u8]) -> String {
+        use base64::Engine;
+        format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
+
+    /// Pictures reach the model: one with the first question, another with a follow-up in the
+    /// same process, and one asked the one-off way. Each holds a number only it has.
+    /// Run with: cargo test -- --ignored sees_pictures --nocapture
+    fn sees_pictures(cli: Cli) {
+        tauri::async_runtime::block_on(async {
+            let note = png_url(include_bytes!("testdata/note.png"));
+            let gate = png_url(include_bytes!("testdata/gate.png"));
+            let paper = Paper { title: "Note".into(), text: "[Page 1]\nA short note about a building.".into(), pages: 1, partial: false, kind: None, book: None };
+            let system = prompt::system(false, "paper", prompt::Reach::Whole);
+            let chats = Arc::new(Chats::default());
+            let ask_once = |messages: Vec<Message>| {
+                let chats = chats.clone();
+                let paper = paper.clone();
+                let system = system.clone();
+                async move {
+                    let mut answer = String::new();
+                    let q = Question { cli, chat: "p", system: &system, paper: &paper, messages: &messages, model: None, effort: Some("low"), web: false, reach: prompt::Reach::Whole, book: None };
+                    let used = ask(&chats, q, &mut |e| match e {
+                        ChatEvent::Delta { text } => answer.push_str(&text),
+                        ChatEvent::Replace { text } => answer = text,
+                        ChatEvent::Error { message, .. } => panic!("{message}"),
+                        _ => {}
+                    })
+                    .await
+                    .unwrap();
+                    assert!(used, "{cli:?} didn't start the open way");
+                    let pid = chats.open.lock().unwrap()["p"].conn._child.id();
+                    (answer, pid)
+                }
+            };
+            let first = vec![Message { images: vec![note], ..msg("user", "What is the locker code in the attached picture? Reply with the number only.") }];
+            let (a1, pid1) = ask_once(first.clone()).await;
+            println!("{cli:?} first: {a1}");
+            assert!(a1.contains("8264"), "{a1}");
+            let mut second = first;
+            second.push(msg("assistant", &a1));
+            second.push(Message { images: vec![gate.clone()], ..msg("user", "And the gate number in the new picture? Number only.") });
+            let (a2, pid2) = ask_once(second).await;
+            println!("{cli:?} follow-up: {a2}");
+            assert!(a2.contains("5719"), "{a2}");
+            assert_eq!(pid1, pid2, "the follow-up started a new process");
+
+            let one = vec![Message { images: vec![gate], ..msg("user", "What is the gate number in the attached picture? Number only.") }];
+            let text = prompt::transcript(&paper, prompt::Reach::Whole, &one);
+            let images = prompt::pictures(&one);
+            let a = Ask { system: &system, prompt: &text, model: None, effort: Some("low"), web: false, book: None, images: &images };
+            let mut answer = String::new();
+            let mut on = |e: ChatEvent| match e {
+                ChatEvent::Delta { text } => answer.push_str(&text),
+                ChatEvent::Replace { text } => answer = text,
+                ChatEvent::Error { message, .. } => panic!("{message}"),
+                _ => {}
+            };
+            match cli {
+                Cli::Claude => cli::ask_claude(a, &mut on).await.unwrap(),
+                Cli::Codex => cli::ask_codex(a, &mut on).await.unwrap(),
+            }
+            println!("{cli:?} one-off: {answer}");
+            assert!(answer.contains("5719"), "{answer}");
+        });
+    }
+
+    #[test]
+    #[ignore]
+    fn claude_sees_pictures() {
+        sees_pictures(Cli::Claude);
+    }
+
+    #[test]
+    #[ignore]
+    fn codex_sees_pictures() {
+        sees_pictures(Cli::Codex);
+    }
+
+    #[test]
+    #[ignore]
+    fn claude_finds_in_the_book() {
+        finds_in_the_book(Cli::Claude);
+    }
+
+    #[test]
+    #[ignore]
+    fn codex_finds_in_the_book() {
+        finds_in_the_book(Cli::Codex);
     }
 
     #[test]

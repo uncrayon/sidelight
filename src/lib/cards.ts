@@ -1,8 +1,8 @@
 import { ai, type Provider } from "./ai";
 import { DocStore, newId } from "./docs";
-import { pageTexts, paperContext } from "./paperText";
-import type { LoadedPaper } from "./pdf";
-import type { Quote } from "./paperData";
+import { documentContext, hasText } from "./paperText";
+import type { LoadedPaper } from "./document";
+import { quoteText, type Quote } from "./paperData";
 
 /** A flashcard. Fronts and backs are Markdown with LaTeX. */
 export interface Card {
@@ -170,7 +170,7 @@ export const ask = {
   fromAnswer: (question: string, quote: Quote | null, answer: string) =>
     `Turn this question and answer from our conversation about the paper into 1 to 3 flashcards. Keep only what is worth remembering.
 
-Question: ${question}${quote ? `\n${quote.fromChat ? "About this part of the conversation" : `About this passage on page ${quote.page + 1}`}:\n${quoted(quote.text)}` : ""}
+Question: ${question}${quote ? `\n${quote.fromChat ? "About this part of the conversation" : quote.area ? `About an area of page ${quote.page + 1} (a picture)` : `About this passage on page ${quote.page + 1}`}:\n${quoted(quoteText(quote))}` : ""}
 
 Answer:
 ${answer}`,
@@ -179,13 +179,14 @@ ${answer}`,
 ${quoted(text)}${note.trim() ? `\n\nMy note on it: ${note.trim()}` : ""}`,
   fromPaper: () =>
     "Write 8 to 12 flashcards that cover this paper's main ideas: the problem it addresses, its key definitions, its method, and its main results.",
+  fromChapter: () =>
+    "Write 8 to 12 flashcards that cover the main ideas of the chapter I'm reading, from the pages included here: its key terms, claims, people, events and examples.",
 };
 
 /** Asks a model for cards. Rejects with a message to show if it fails. */
 export async function writeCards(o: { id: string; provider: Provider; paper: LoadedPaper; focus: number; instruction: string }): Promise<Draft[]> {
-  const texts = await pageTexts(o.paper.doc);
-  const context = paperContext(o.paper.title ?? o.paper.fileName, texts, o.provider.maxPaperChars, o.focus);
-  if (!context.text.replace(/\[Page \d+\]/g, "").trim()) throw new Error("This PDF has no text to read: it may be a scan.");
+  const { context, texts } = await documentContext(o.paper, o.provider, o.focus);
+  if (!hasText(texts)) throw new Error(`This ${o.paper.kind === "epub" ? "book" : "PDF"} has no text to read: it may be a scan.`);
   const got = { text: "", error: null as string | null, ended: false };
   await ai.ask(
     { id: o.id, provider: o.provider.id, web: false, paper: context, messages: [{ role: "user", content: o.instruction }], mode: "cards" },

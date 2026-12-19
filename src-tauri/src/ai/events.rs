@@ -11,6 +11,8 @@ pub enum ErrorKind {
     SignIn,
     /// The API key is missing or was rejected.
     Key,
+    /// The model can't see the pictures sent with the question.
+    Pictures,
     Other,
 }
 
@@ -36,10 +38,33 @@ fn status(text: impl Into<String>) -> ChatEvent {
 }
 
 fn tool_status(name: &str) -> String {
-    match name {
+    // MCP tools come as mcp__<server>__<tool>.
+    let short = name.rsplit("__").next().unwrap_or(name);
+    match short {
         "WebSearch" | "web_search" => "Searching the web…".into(),
         "WebFetch" | "web_fetch" => "Reading a web page…".into(),
+        crate::book::SEARCH => "Searching the book…".into(),
+        crate::book::READ => "Reading pages…".into(),
         other => format!("Using {other}…"),
+    }
+}
+
+/// A book tool's call, with what it was asked: "Searching the book: Zorblax", "Reading pages 12–14".
+fn book_status(tool: &str, args: &Value) -> Option<String> {
+    match tool {
+        crate::book::SEARCH => Some(match args["query"].as_str().filter(|q| !q.trim().is_empty()) {
+            Some(q) => format!("Searching the book: {}", truncate(q, 80)),
+            None => "Searching the book…".into(),
+        }),
+        crate::book::READ => {
+            let num = |v: &Value| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()));
+            Some(match (num(&args["first"]), num(&args["last"])) {
+                (Some(a), Some(b)) if a == b => format!("Reading page {a}"),
+                (Some(a), Some(b)) => format!("Reading pages {a}–{b}"),
+                _ => "Reading pages…".into(),
+            })
+        }
+        _ => None,
     }
 }
 
@@ -53,6 +78,9 @@ pub const CODEX_SIGN_IN: &str =
 pub struct ClaudeStream {
     wrote: bool,
     pending_break: bool,
+    /// The answer so far, and where the current model turn's text starts in it.
+    text: String,
+    turn_from: usize,
     failed: bool,
     pub finished: bool,
 }
@@ -67,13 +95,22 @@ impl ClaudeStream {
                     // A new model turn, after a tool ran: keep its text apart from the last one.
                     Some("message_start") => {
                         self.pending_break = self.wrote;
+                        self.turn_from = self.text.len();
                         vec![]
                     }
                     Some("content_block_start") => {
                         let block = &e["content_block"];
                         match block["type"].as_str() {
                             Some("tool_use" | "server_tool_use") => {
-                                vec![status(tool_status(block["name"].as_str().unwrap_or("a tool")))]
+                                let tool = status(tool_status(block["name"].as_str().unwrap_or("a tool")));
+                                // Text just before a tool call is a lead-in ("Let me search…"), not
+                                // part of the answer: take it back out, as Codex's are.
+                                if self.text.len() > self.turn_from {
+                                    self.text.truncate(self.turn_from);
+                                    self.wrote = !self.text.is_empty();
+                                    return vec![ChatEvent::Replace { text: self.text.clone() }, tool];
+                                }
+                                vec![tool]
                             }
                             Some("thinking") => vec![status("Thinking…")],
                             _ => vec![],
@@ -86,6 +123,7 @@ impl ClaudeStream {
                         }
                         let text = if std::mem::take(&mut self.pending_break) { format!("\n\n{text}") } else { text.to_string() };
                         self.wrote = true;
+                        self.text.push_str(&text);
                         vec![ChatEvent::Delta { text }]
                     }
                     _ => vec![],
@@ -157,6 +195,10 @@ impl CodexStream {
                         vec![ChatEvent::Replace { text: all.join("\n\n") }]
                     }
                     Some("reasoning") => vec![status("Thinking…")],
+                    Some("mcp_tool_call") if v["type"] == "item.started" => {
+                        let tool = item["tool"].as_str().unwrap_or_default();
+                        vec![status(book_status(tool, &item["arguments"]).unwrap_or_else(|| tool_status(tool)))]
+                    }
                     Some("web_search") => {
                         let query = item["query"].as_str().or(item["action"]["query"].as_str()).unwrap_or_default();
                         if query.is_empty() {
@@ -226,6 +268,10 @@ impl AppServerStream {
                         }
                     }
                     Some("reasoning") if !done => vec![status("Thinking…")],
+                    Some("mcpToolCall") if !done => {
+                        let tool = item["tool"].as_str().unwrap_or_default();
+                        vec![status(book_status(tool, &item["arguments"]).unwrap_or_else(|| tool_status(tool)))]
+                    }
                     Some("webSearch") => {
                         let query = item["query"].as_str().unwrap_or_default();
                         if query.is_empty() {
@@ -364,7 +410,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn claude_streams_text_and_breaks_between_turns() {
+    fn claude_streams_text_and_drops_lead_ins_to_tools() {
         let mut s = ClaudeStream::default();
         let lines = [
             r#"{"type":"system","subtype":"init"}"#,
@@ -372,16 +418,22 @@ mod tests {
             r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Let me check."}}}"#,
             r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"WebSearch"}}}"#,
             r#"{"type":"stream_event","event":{"type":"message_start"}}"#,
-            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"It is [p. 2]."}}}"#,
-            r#"{"type":"result","is_error":false,"result":"Let me check.It is [p. 2]."}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"mcp__book__search_book"}}}"#,
+            r#"{"type":"stream_event","event":{"type":"message_start"}}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"It is "}}}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"[p. 2]."}}}"#,
+            r#"{"type":"result","is_error":false,"result":"It is [p. 2]."}"#,
         ];
         let events: Vec<ChatEvent> = lines.iter().flat_map(|l| s.feed(l)).collect();
         assert_eq!(
             events,
             vec![
                 ChatEvent::Delta { text: "Let me check.".into() },
+                ChatEvent::Replace { text: "".into() },
                 ChatEvent::Status { text: "Searching the web…".into() },
-                ChatEvent::Delta { text: "\n\nIt is [p. 2].".into() },
+                ChatEvent::Status { text: "Searching the book…".into() },
+                ChatEvent::Delta { text: "It is ".into() },
+                ChatEvent::Delta { text: "[p. 2].".into() },
                 ChatEvent::Done,
             ]
         );

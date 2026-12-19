@@ -1,35 +1,21 @@
-import * as pdfjs from "pdfjs-dist";
+// The legacy build brings what an older system WebView lacks: the modern one needs Safari 18.4
+// or newer just to load, which leaves Macs on Monterey or earlier with an empty window.
+import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { PDFDocumentProxy, RefProxy } from "pdfjs-dist/types/src/display/api";
-import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
+import type { OutlineEntry, PageSize, PdfPaper } from "./document";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
 export { pdfjs };
 export type { PDFDocumentProxy };
-
-export interface PageSize {
-  width: number;
-  height: number;
-}
-
-export interface OutlineEntry {
-  title: string;
-  level: number;
-  pageIndex: number | null;
-}
-
-export interface LoadedPaper {
-  doc: PDFDocumentProxy;
-  fileName: string;
-  title: string | null;
-  sizes: PageSize[];
-  labels: string[] | null;
-}
+export type { LoadedPaper, OutlineEntry, PageSize } from "./document";
+export { pageLabel } from "./document";
 
 /** Decoders, character maps and fonts pdf.js loads on demand; see pdfjsAssets in vite.config.ts. */
 const assetUrl = (dir: string) => new URL(`pdfjs/${dir}/`, document.baseURI).href;
 
-export async function loadPaper(data: Uint8Array, fileName: string): Promise<LoadedPaper> {
+export async function loadPaper(data: Uint8Array, fileName: string): Promise<Omit<PdfPaper, "id">> {
   const doc = await pdfjs.getDocument({
     data,
     wasmUrl: assetUrl("wasm"),
@@ -45,7 +31,7 @@ export async function loadPaper(data: Uint8Array, fileName: string): Promise<Loa
   ]);
   const info = (meta?.info ?? {}) as { Title?: unknown };
   const title = typeof info.Title === "string" && info.Title.trim() ? info.Title.trim() : null;
-  return { doc, fileName, title, sizes, labels };
+  return { kind: "pdf", doc, fileName, title, sizes, labels };
 }
 
 /** Sizes of every page at scale 1, in CSS pixels. */
@@ -89,10 +75,6 @@ async function destPage(doc: PDFDocumentProxy, dest: string | unknown[] | null):
   return null;
 }
 
-export function pageLabel(paper: LoadedPaper, index: number): string {
-  return paper.labels?.[index] || String(index + 1);
-}
-
 /** The first page as a small JPEG data URL, for the library. */
 export async function renderCover(doc: PDFDocumentProxy, width = 240): Promise<string> {
   const page = await doc.getPage(1);
@@ -104,4 +86,29 @@ export async function renderCover(doc: PDFDocumentProxy, width = 240): Promise<s
   const url = canvas.toDataURL("image/jpeg", 0.72);
   canvas.width = canvas.height = 0;
   return url;
+}
+
+/** Text of every page, read once per paper. */
+const texts = new WeakMap<PDFDocumentProxy, Promise<string[]>>();
+
+export function pageTexts(doc: PDFDocumentProxy): Promise<string[]> {
+  let got = texts.get(doc);
+  if (!got) {
+    got = (async () => {
+      const out: string[] = [];
+      for (let i = 1; i <= doc.numPages; i++) {
+        const page = await doc.getPage(i);
+        const content = await page.getTextContent();
+        let text = "";
+        for (const item of content.items) {
+          if (!("str" in item)) continue;
+          text += item.str + (item.hasEOL ? "\n" : "");
+        }
+        out.push(text.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim());
+      }
+      return out;
+    })();
+    texts.set(doc, got);
+  }
+  return got;
 }

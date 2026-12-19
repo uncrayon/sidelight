@@ -17,7 +17,9 @@
   },
   "bundle": {
     "macOS": {
-      "signingIdentity": "-"
+      "signingIdentity": "-",
+      "minimumSystemVersion": "12.0",
+      "entitlements": "Entitlements.plist"
     }
   }
 }

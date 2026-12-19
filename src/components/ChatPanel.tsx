@@ -10,26 +10,31 @@ import {
   FileText,
   Globe,
   History,
+  ImageOff,
   Layers,
   LoaderCircle,
   MessageSquare,
   MessagesSquare,
   Plus,
   Quote as QuoteIcon,
+  Scan,
   Sparkles,
   Square,
   X,
 } from "lucide-react";
-import { ai, pickerLabel, pickProvider, providerLabel, type ChatTurn, type Overview, type Provider } from "../lib/ai";
+import { ai, modelName, pickerLabel, pickProvider, providerLabel, textOnly, type Overview, type Provider } from "../lib/ai";
 import { ModelPicker } from "./ModelPicker";
 import { SideChat, type SidePlace } from "./SideChat";
 import { chatSelection, type ChatPick } from "../lib/chatSelection";
 import { newId as sideId } from "../lib/docs";
 import type { PastChat, Quote, SavedAnswer, StoredMsg } from "../lib/paperData";
 import { reduce, type Msg } from "../lib/chat";
-import type { LoadedPaper } from "../lib/pdf";
-import { pageTexts, paperContext } from "../lib/paperText";
+import { chatTurns, looksScanned, nounOf, pictureCount, picturesOf, quotePicture, type LoadedPaper } from "../lib/document";
+import { documentContext, hasText } from "../lib/paperText";
 import { Answer, hostOf, openExternal, sourcesOf } from "./Answer";
+import { AREA_ASKS, type AreaAsk } from "./AreaSelect";
+import { DictationError, DictationRow, insertDictated, MicButton, useDictation } from "./Dictation";
+import { dictation } from "../lib/dictation";
 
 export type { Quote };
 
@@ -56,13 +61,45 @@ interface Props {
   savedIds: Set<string>;
   onToggleSave: (a: SavedAnswer) => void;
   onCards: (question: string, quote: Quote | null, answer: string) => void;
+  /** A question to send as soon as the chat can: from the area menu's LaTeX, Table and Text. */
+  request: { id: string; quote: Quote; kind: AreaAsk } | null;
+  onRequestDone: () => void;
+  /** Whether this paper's tab is the one showing: the dictation shortcut speaks to it. */
+  active: boolean;
 }
 
-const SUGGESTIONS = [
-  "Summarize this paper in a few sentences.",
-  "What is the main result, and how is it proved?",
-  "Explain the key terms for someone new to the field.",
-];
+/** A boxed area's picture, small, beside its quote. */
+function AreaThumb({ paper, quote }: { paper: LoadedPaper; quote: Quote }) {
+  const [src, setSrc] = useState<string | null>(quote.image ?? null);
+  useEffect(() => {
+    let on = true;
+    quotePicture(paper, quote).then((u) => on && setSrc(u), () => {});
+    return () => {
+      on = false;
+    };
+  }, [paper, quote]);
+  return src ? <img className="sr-quote-thumb" src={src} alt={`Area of page ${quote.page + 1}`} /> : <Scan className="sr-icon" />;
+}
+
+/** A quote above a question: a boxed area shows its picture. */
+function QuoteLine({ paper, quote, children }: { paper: LoadedPaper; quote: Quote; children?: ReactNode }) {
+  const area = pictureCount({ quote }, paper) > 0;
+  return (
+    <div className={`sr-quote${area ? " sr-quote-area" : ""}${children ? " composer-quote" : ""}`}>
+      {area ? <AreaThumb paper={paper} quote={quote} /> : <QuoteIcon className="sr-icon" />}
+      {/* The picture says what's in an area: its text from the file is often garbled math. */}
+      <span>{area ? `Area of page ${quote.page + 1}` : quote.text}</span>
+      {children}
+    </div>
+  );
+}
+
+const quoteLines = (text: string) => `> ${text.replace(/\n/g, "\n> ")}`;
+
+const SUGGESTIONS = {
+  paper: ["Summarize this paper in a few sentences.", "What is the main result, and how is it proved?", "Explain the key terms for someone new to the field."],
+  book: ["Summarize this chapter in a few sentences.", "What are the main ideas so far?", "Explain the key terms for someone new to the subject."],
+};
 
 let nextId = 0;
 const newId = () => `${Date.now().toString(36)}-${nextId++}`;
@@ -89,6 +126,9 @@ export function ChatPanel({
   savedIds,
   onToggleSave,
   onCards,
+  request,
+  onRequestDone,
+  active,
 }: Props) {
   const [msgs, setMsgs] = useState<Msg[]>(initial);
   const [history, setHistory] = useState(false);
@@ -102,14 +142,22 @@ export function ChatPanel({
   const panel = useRef<HTMLElement>(null);
   // Text selected in a message, with where its bar goes in the panel.
   const [pick, setPick] = useState<(ChatPick & { x: number; y: number; below: boolean }) | null>(null);
-  const [side, setSide] = useState<{ id: string; quote: string; history: ChatTurn[]; place: SidePlace } | null>(null);
+  const [side, setSide] = useState<{ id: string; quote: string; history: Msg[]; place: SidePlace } | null>(null);
 
   const provider = pickProvider(overview, providerId);
+  // While a side chat is open, the shortcut speaks to it instead.
+  const dictate = useDictation({
+    active: active && !side,
+    disabled: !provider,
+    onText: (text) => insertDictated(input.current, draft, text, setDraft),
+  });
   const patchProvider = (id: string, patch: Partial<Provider>) =>
     onOverview((o) => ({ ...o, providers: o.providers.map((p) => (p.id === id ? { ...p, ...patch } : p)) }));
   const webAllowed = provider?.kind === "claude" || provider?.kind === "codex";
   const useWeb = webAllowed && (web ?? overview?.web ?? true);
   const busy = msgs.some((m) => m.streaming);
+  // An area with no text, for a model that can't see pictures: nothing could be sent.
+  const nothingToSend = !!quote && textOnly(provider) && pictureCount({ quote }, paper) > 0 && !quote.text.trim();
 
   // Save the chat whenever it settles: not while an answer is still being written.
   const persisted = useRef<Msg[]>(msgs);
@@ -175,10 +223,8 @@ export function ChatPanel({
     // The chat up to the passage; a question's passage brings its answer along.
     let upto = msgs.findIndex((m) => m.id === pick.msgId);
     if (msgs[upto]?.role === "user" && msgs[upto + 1]?.role === "assistant") upto += 1;
-    const history: ChatTurn[] = msgs
-      .slice(0, upto + 1)
-      .filter((m) => !m.error && m.content.trim())
-      .map((m) => ({ role: m.role, content: m.prompt ?? m.content }));
+    // With the pictures the chat talked about, so the side chat sees what it saw.
+    const history = msgs.slice(0, upto + 1).filter((m) => !m.error && m.content.trim());
     // Below the passage when there's room, else above it, filling the space on that side.
     const below = box.bottom - pick.rect.bottom - 20;
     const above = pick.rect.top - box.top - 64;
@@ -199,38 +245,78 @@ export function ChatPanel({
 
   const update = useCallback((id: string, f: (m: Msg) => Msg) => setMsgs((ms) => ms.map((m) => (m.id === id ? f(m) : m))), []);
 
-  const send = async (text: string, q: Quote | null, history: Msg[]) => {
+  /**
+   * Asks `text`, about the quote if there is one. `label` is what the chat shows instead, for a
+   * question asked by a button; `pages` are the scanned pages a question asked again went with.
+   */
+  const send = async (text: string, q: Quote | null, history: Msg[], again?: { label?: string; pages?: number[] }) => {
     if (!provider || !text.trim()) return;
-    const about = q?.fromChat ? "About this part of our conversation" : `About this passage on page ${(q?.page ?? 0) + 1}`;
-    const prompt = q ? `${about}:\n> ${q.text.replace(/\n/g, "\n> ")}\n\n${text.trim()}` : text.trim();
-    const user: Msg = { id: newId(), role: "user", content: text.trim(), prompt, quote: q };
-    const answer: Msg = { id: newId(), role: "assistant", content: "", label: providerLabel(provider) + (provider.effort ? ` · ${provider.effort}` : ""), status: "Reading the paper…", streaming: true };
+    // A model that can't see pictures gets an area's text alone, and is told so.
+    const blind = textOnly(provider);
+    const who = modelName(provider);
+    const area = pictureCount({ quote: q }, paper) > 0;
+    const n = (q?.page ?? 0) + 1;
+    const prompt = !q
+      ? text.trim()
+      : q.fromChat
+        ? `About this part of our conversation:\n${quoteLines(q.text)}\n\n${text.trim()}`
+        : !area
+          ? `About this passage on page ${n}:\n${quoteLines(q.text)}\n\n${text.trim()}`
+          : blind
+            ? `About an area of page ${n}. Its text as the file has it, which can garble math and tables (I can't send you its picture):\n${quoteLines(q.text)}\n\n${text.trim()}`
+            : q.text
+              ? `About the area of page ${n} in the attached picture. The file's own text for it, which can garble math and tables:\n${quoteLines(q.text)}\n\n${text.trim()}`
+              : `About the area of page ${n} in the attached picture.\n\n${text.trim()}`;
+    const label = again?.label;
+    const user: Msg = {
+      id: newId(),
+      role: "user",
+      content: label ?? text.trim(),
+      ...(label ? { asked: text.trim() } : {}),
+      prompt,
+      quote: q,
+      ...(blind && area ? { textOnly: who } : {}),
+    };
+    const answer: Msg = { id: newId(), role: "assistant", content: "", label: providerLabel(provider) + (provider.effort ? ` · ${provider.effort}` : ""), status: `Reading the ${nounOf(paper)}…`, streaming: true };
     setMsgs([...history, user, answer]);
     requestAnimationFrame(() => thread.current && (thread.current.scrollTop = thread.current.scrollHeight));
 
-    const turns: ChatTurn[] = history
-      .filter((m) => !m.error && m.content.trim())
-      .map((m) => ({ role: m.role, content: m.prompt ?? m.content }));
-    turns.push({ role: "user", content: prompt });
-
+    const fail = (message: string) => update(answer.id, (m) => reduce(m, { type: "error", kind: "other", message }));
+    const canSee = "Choose a model that can see pictures, like Claude or Codex.";
     try {
-      const texts = await pageTexts(paper.doc);
-      const context = paperContext(paper.title ?? paper.fileName, texts, provider.maxPaperChars, q?.page ?? current);
-      if (!context.text.replace(/\[Page \d+\]/g, "").trim()) {
-        update(answer.id, (m) =>
-          reduce(m, {
-            type: "error",
-            kind: "other",
-            message: "This PDF has no text to read: it may be a scan. Reading scanned papers comes in a later build.",
-          }),
-        );
-        return;
-      }
+      if (blind && area && !q?.text.trim()) return fail(`${who} can't see pictures, and this area has no text to send. ${canSee}`);
+      const { context, texts } = await documentContext(paper, provider, q?.page ?? current);
+      if (!hasText(texts) && paper.kind === "epub") return fail("This book has no text to read.");
+      if (!hasText(texts) && blind) return fail(`This ${nounOf(paper)} is scanned, and ${who} can't see pictures, so it has nothing to read. ${canSee}`);
+      // A scanned page goes as a picture when the question isn't about a passage or an area.
+      const scanned = paper.kind === "pdf" && !q && looksScanned(texts, current);
+      const pages = blind ? [] : (again?.pages ?? (scanned ? [current] : []));
+      // A book's model sees only some pages, so it's told which one the reader is on. The note
+      // is kept with the question, so the chat as the model has it stays the same.
+      let asked = prompt;
+      if (pages.length) asked = `${prompt}\n\n(I'm reading page ${pages[0] + 1}, a scanned page: its picture is attached.)`;
+      else if (scanned) asked = `${prompt}\n\n(I'm reading page ${current + 1}, a scanned page with no text. I can't send you its picture.)`;
+      else if (context.partial && !q) asked = `${prompt}\n\n(I'm reading page ${current + 1}.)`;
+      const dropped = blind && scanned;
+      if (asked !== prompt || pages.length || dropped)
+        update(user.id, (m) => ({ ...m, prompt: asked, ...(pages.length ? { pages } : {}), ...(dropped ? { textOnly: who } : {}) }));
+      const images = blind ? [] : await picturesOf(paper, { quote: q, pages });
+      const turns = await chatTurns(
+        paper,
+        history.filter((m) => !m.error && m.content.trim()),
+        images.length,
+        blind,
+      );
+      turns.push({ role: "user", content: asked, ...(images.length ? { images } : {}) });
       update(answer.id, (m) => ({ ...m, status: `Asking ${provider.name}…` }));
       running.current = answer.id;
       await ai.ask(
         { id: answer.id, provider: provider.id, web: useWeb, paper: context, messages: turns, chat: chatId },
-        (e) => update(answer.id, (m) => reduce(m, e)),
+        (e) => {
+          // It can't see pictures after all: from now on it gets text, and Retry sends that.
+          if (e.type === "error" && e.kind === "pictures") patchProvider(provider.id, { pictures: false });
+          update(answer.id, (m) => reduce(m, e));
+        },
       );
     } catch (e) {
       update(answer.id, (m) => reduce(m, { type: "error", kind: "other", message: String((e as Error)?.message ?? e) }));
@@ -241,7 +327,7 @@ export function ChatPanel({
   };
 
   const submit = () => {
-    if (busy || !draft.trim()) return;
+    if (busy || !draft.trim() || nothingToSend) return;
     const text = draft;
     setDraft("");
     onQuoteChange(null);
@@ -255,8 +341,24 @@ export function ChatPanel({
   const retry = () => {
     const lastUser = [...msgs].reverse().find((m) => m.role === "user");
     if (!lastUser) return;
-    send(lastUser.content, lastUser.quote ?? null, msgs.slice(0, msgs.lastIndexOf(lastUser)));
+    send(lastUser.asked ?? lastUser.content, lastUser.quote ?? null, msgs.slice(0, msgs.lastIndexOf(lastUser)), {
+      label: lastUser.asked ? lastUser.content : undefined,
+      pages: lastUser.pages,
+    });
   };
+
+  // A question from the area menu: sent now, or left in the composer while an answer runs.
+  const asking = useRef<string | null>(null);
+  useEffect(() => {
+    if (!request || asking.current === request.id || !provider) return;
+    asking.current = request.id;
+    onRequestDone();
+    const { ask, label } = AREA_ASKS[request.kind];
+    if (busy) {
+      onQuoteChange(request.quote);
+      setDraft(ask);
+    } else send(ask, request.quote, msgs, { label });
+  });
 
   const leave = () => {
     stop();
@@ -271,7 +373,7 @@ export function ChatPanel({
   return (
     <aside className="sr-chat" aria-label="Chat" ref={panel}>
       <div className="chat-head">
-        <span>Ask about this paper</span>
+        <span>Ask about this {nounOf(paper)}</span>
         <span className="chat-history-anchor">
           <button
             className="sr-btn sr-btn-flat sr-btn-icon"
@@ -318,7 +420,7 @@ export function ChatPanel({
         ) : !provider ? (
           <div className="chat-empty">
             <MessageSquare style={{ alignSelf: "center", width: 32, height: 32, strokeWidth: 1.5 }} />
-            <strong>Connect a model to ask about this paper</strong>
+            <strong>Connect a model to ask about this {nounOf(paper)}</strong>
             <span>Use your Claude or ChatGPT plan through their apps on this computer, or an API key.</span>
             <button className="sr-btn sr-btn-suggested" style={{ alignSelf: "center" }} onClick={onOpenSettings}>
               Set up models…
@@ -327,10 +429,10 @@ export function ChatPanel({
         ) : msgs.length === 0 ? (
           <div className="chat-empty">
             <Sparkles style={{ alignSelf: "center", width: 28, height: 28, strokeWidth: 1.5 }} />
-            <strong>Ask anything about this paper</strong>
-            <span>Answers cite its pages. Select a passage in the paper to ask about it.</span>
+            <strong>Ask anything about this {nounOf(paper)}</strong>
+            <span>Answers cite its pages. Select a passage in the {nounOf(paper)} to ask about it.</span>
             <div className="chat-suggestions">
-              {SUGGESTIONS.map((s) => (
+              {SUGGESTIONS[nounOf(paper)].map((s) => (
                 <button key={s} className="sr-btn" onClick={() => send(s, null, [])}>
                   {s}
                 </button>
@@ -341,13 +443,14 @@ export function ChatPanel({
           msgs.map((m, i) =>
             m.role === "user" ? (
               <div key={m.id} className="sr-msg-user" data-msg={m.id}>
-                {m.quote && (
-                  <div className="sr-quote">
-                    <QuoteIcon className="sr-icon" />
-                    <span>{m.quote.text}</span>
+                {m.quote && <QuoteLine paper={paper} quote={m.quote} />}
+                <div>{m.content}</div>
+                {m.textOnly && (
+                  <div className="sr-msg-note">
+                    <ImageOff className="sr-icon" />
+                    {m.quote?.area ? "Sent as text only" : "Sent without the page's picture"}: {m.textOnly} can't see pictures.
                   </div>
                 )}
-                <div>{m.content}</div>
               </div>
             ) : (
               <AssistantMessage
@@ -362,6 +465,7 @@ export function ChatPanel({
                 onRecheck={onRecheck}
                 onOpenSettings={onOpenSettings}
                 last={m === msgs[msgs.length - 1]}
+                noun={nounOf(paper)}
               />
             ),
           )
@@ -391,6 +495,7 @@ export function ChatPanel({
         <SideChat
           key={side.id}
           id={side.id}
+          active={active}
           provider={provider}
           web={useWeb}
           paper={paper}
@@ -406,19 +511,42 @@ export function ChatPanel({
       <div className="chat-foot">
         <div className="sr-composer">
           {quote && (
-            <div className="sr-quote composer-quote">
-              <QuoteIcon className="sr-icon" />
-              <span>{quote.text}</span>
-              <button className="sr-btn sr-btn-flat sr-btn-icon sr-btn-small" aria-label="Remove passage" onClick={() => onQuoteChange(null)}>
+            <QuoteLine paper={paper} quote={quote}>
+              <button
+                className="sr-btn sr-btn-flat sr-btn-icon sr-btn-small"
+                aria-label={quote.area ? "Remove area" : "Remove passage"}
+                onClick={() => onQuoteChange(null)}
+              >
                 <X />
               </button>
+            </QuoteLine>
+          )}
+          {quote && provider && textOnly(provider) && pictureCount({ quote }, paper) > 0 && (
+            <div className="composer-note">
+              <ImageOff className="sr-icon" />
+              {quote.text.trim()
+                ? `${modelName(provider)} can't see pictures, so only this area's text goes with your question.`
+                : `${modelName(provider)} can't see pictures, and this area has no text. Choose a model that can see pictures, like Claude or Codex.`}
             </div>
           )}
+          <DictationError d={dictate} />
           <textarea
             ref={input}
             rows={2}
-            aria-label="Ask about the paper"
-            placeholder={quote ? (quote.fromChat ? "Ask about this part" : "Ask about this passage") : msgs.length ? "Ask a follow-up" : "Ask about this paper"}
+            aria-label={`Ask about the ${nounOf(paper)}`}
+            placeholder={
+              dictate.phase !== "idle"
+                ? "Speak; your words appear here"
+                : quote
+                ? quote.fromChat
+                  ? "Ask about this part"
+                  : quote.area
+                    ? "Ask about this area"
+                    : "Ask about this passage"
+                : msgs.length
+                  ? "Ask a follow-up"
+                  : `Ask about this ${nounOf(paper)}`
+            }
             value={draft}
             disabled={!provider}
             onChange={(e) => setDraft(e.target.value)}
@@ -429,66 +557,71 @@ export function ChatPanel({
               }
             }}
           />
-          <div className="sr-composer-bar">
-            <button
-              className="sr-btn sr-btn-flat"
-              disabled={!webAllowed}
-              title={webAllowed ? "Where answers may look" : "Web search works with Claude and Codex"}
-              onClick={() => setWeb(!useWeb)}
-            >
-              {useWeb ? <Globe /> : <FileText />}
-              {useWeb ? "Paper, then web" : "Paper only"}
-            </button>
-            <span className="composer-menu-anchor">
+          {dictate.phase !== "idle" ? (
+            <DictationRow d={dictate} />
+          ) : (
+            <div className="sr-composer-bar">
               <button
-                className="sr-btn sr-btn-flat composer-model"
-                aria-haspopup="menu"
-                aria-expanded={menu}
-                disabled={!overview}
-                title={provider ? `${providerLabel(provider)}${provider.effort ? ` · ${provider.effort} effort` : ""}` : undefined}
-                onClick={() => setMenu(!menu)}
+                className="sr-btn sr-btn-flat"
+                disabled={!webAllowed}
+                title={webAllowed ? "Where answers may look" : "Web search works with Claude and Codex"}
+                onClick={() => setWeb(!useWeb)}
               >
-                <span>{provider ? pickerLabel(provider) : "No model"}</span>
-                <ChevronDown />
+                {useWeb ? <Globe /> : <FileText />}
+                {nounOf(paper) === "book" ? (useWeb ? "Book, then web" : "Book only") : useWeb ? "Paper, then web" : "Paper only"}
               </button>
-              {menu && overview && (
-                <ModelPicker
-                  overview={overview}
-                  provider={provider}
-                  onProvider={(id) => {
-                    setProviderId(id);
-                    onOverview((o) => ({ ...o, defaultProvider: id }));
-                    ai.setDefault(id).catch(onRecheck);
-                  }}
-                  onModel={(model) => {
-                    if (!provider) return;
-                    patchProvider(provider.id, { model });
-                    ai.setModel(provider.id, model).catch(onRecheck);
-                  }}
-                  onEffort={(effort) => {
-                    if (!provider) return;
-                    patchProvider(provider.id, { effort });
-                    ai.setEffort(provider.id, effort).catch(onRecheck);
-                  }}
-                  onSettings={() => {
-                    setMenu(false);
-                    onOpenSettings();
-                  }}
-                  onDismiss={() => setMenu(false)}
-                />
+              <span className="composer-menu-anchor">
+                <button
+                  className="sr-btn sr-btn-flat composer-model"
+                  aria-haspopup="menu"
+                  aria-expanded={menu}
+                  disabled={!overview}
+                  title={provider ? `${providerLabel(provider)}${provider.effort ? ` · ${provider.effort} effort` : ""}` : undefined}
+                  onClick={() => setMenu(!menu)}
+                >
+                  <span>{provider ? pickerLabel(provider) : "No model"}</span>
+                  <ChevronDown />
+                </button>
+                {menu && overview && (
+                  <ModelPicker
+                    overview={overview}
+                    provider={provider}
+                    onProvider={(id) => {
+                      setProviderId(id);
+                      onOverview((o) => ({ ...o, defaultProvider: id }));
+                      ai.setDefault(id).catch(onRecheck);
+                    }}
+                    onModel={(model, pictures) => {
+                      if (!provider) return;
+                      patchProvider(provider.id, { model, pictures });
+                      ai.setModel(provider.id, model).catch(onRecheck);
+                    }}
+                    onEffort={(effort) => {
+                      if (!provider) return;
+                      patchProvider(provider.id, { effort });
+                      ai.setEffort(provider.id, effort).catch(onRecheck);
+                    }}
+                    onSettings={() => {
+                      setMenu(false);
+                      onOpenSettings();
+                    }}
+                    onDismiss={() => setMenu(false)}
+                  />
+                )}
+              </span>
+              <span style={{ flex: 1 }} />
+              {dictation.available() && <MicButton d={dictate} disabled={!provider} />}
+              {busy ? (
+                <button className="sr-btn sr-btn-circular" aria-label="Stop" title="Stop" onClick={stop}>
+                  <Square />
+                </button>
+              ) : (
+                <button className="sr-btn sr-btn-suggested sr-btn-circular" aria-label="Send" title="Send (Enter)" disabled={!provider || !draft.trim() || nothingToSend} onClick={submit}>
+                  <ArrowUp />
+                </button>
               )}
-            </span>
-            <span style={{ flex: 1 }} />
-            {busy ? (
-              <button className="sr-btn sr-btn-circular" aria-label="Stop" title="Stop" onClick={stop}>
-                <Square />
-              </button>
-            ) : (
-              <button className="sr-btn sr-btn-suggested sr-btn-circular" aria-label="Send" title="Send (Enter)" disabled={!provider || !draft.trim()} onClick={submit}>
-                <ArrowUp />
-              </button>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       </div>
     </aside>
@@ -506,7 +639,9 @@ function AssistantMessage({
   onRetry,
   onRecheck,
   onOpenSettings,
+  noun,
 }: {
+  noun: "paper" | "book";
   m: Msg;
   asked: Msg | null;
   saved: boolean;
@@ -550,7 +685,7 @@ function AssistantMessage({
             )}
             {last && (
               <button className="sr-btn sr-btn-small" onClick={onRetry}>
-                Try again
+                {m.error.kind === "pictures" ? "Send only the text" : "Try again"}
               </button>
             )}
           </div>
@@ -563,7 +698,7 @@ function AssistantMessage({
               <button key={s.href} className="sr-source" onClick={() => onJump(Number(s.href.slice(6)) - 1)}>
                 <span className="sr-source-kind" style={{ color: "var(--source-paper)" }}>
                   <FileText className="sr-icon" />
-                  This paper · {s.label}
+                  This {noun} · {s.label}
                 </span>
               </button>
             ) : (

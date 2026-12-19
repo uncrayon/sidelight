@@ -154,6 +154,8 @@ export const PageCanvas = memo(function PageCanvas({ doc, index, scale, width, h
         if (cancelled) return;
         host.append(container);
         textLayer.current = container;
+        // A scan: drags over it draw a box to ask about (AreaSelect).
+        host.toggleAttribute("data-textless", !container.textContent?.trim());
       } catch (err) {
         if (!isCancel(err)) console.error(err);
       }

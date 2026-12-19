@@ -173,3 +173,21 @@
 .sr-paper-meta { font-size: 12px; line-height: 16px; color: var(--fg-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sr-progress { height: 4px; border-radius: var(--radius-pill); background: var(--selected-bg); overflow: hidden; }
 .sr-progress span { display: block; height: 100%; border-radius: var(--radius-pill); background: var(--brand-orange); }
+
+/* Dictation: listening in the composer bar, and the one-time setup card */
+.sr-dictation { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-s); padding-left: var(--space-xs); font-size: 12px; line-height: 16px; color: var(--fg-dim); }
+.sr-dictation b { font-weight: 400; color: var(--fg); }
+.sr-rec-dot { width: 8px; height: 8px; flex: none; border-radius: var(--radius-pill); background: var(--destructive); animation: sr-rec-pulse 1.2s ease-in-out infinite; }
+@keyframes sr-rec-pulse { 50% { opacity: 0.35; } }
+.sr-meter { flex: 1; min-width: 0; height: 24px; display: flex; align-items: center; justify-content: flex-end; gap: 2px; overflow: hidden; }
+.sr-meter span { flex: none; width: 3px; min-height: 3px; border-radius: var(--radius-pill); background: var(--fg-dim); }
+.sr-dictation-card { flex-direction: column; align-items: stretch; gap: var(--space-m); width: 300px; box-sizing: border-box; padding: var(--space-l); }
+.sr-dictation-card h3 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 700; }
+.sr-dictation-card p { margin: 0; font-size: 13px; line-height: 19px; color: var(--fg-dim); }
+.sr-dictation-facts { display: flex; flex-direction: column; gap: var(--space-xs); margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 16px; color: var(--fg-dim); }
+.sr-dictation-facts li { display: flex; align-items: center; gap: var(--space-s); }
+.sr-dictation-facts .sr-icon { width: 14px; height: 14px; }
+.sr-dictation-actions { display: flex; justify-content: flex-end; gap: var(--space-s); }
+.sr-dictation-small { flex-basis: 100%; }
+.sr-dictation-small .sr-meter { height: 18px; }
+@media (prefers-reduced-motion: reduce) { .sr-rec-dot { animation: none; } }

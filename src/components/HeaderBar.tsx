@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Menu, MessageSquare, PanelLeft, ZoomIn, ZoomOut } from "lucide-react";
+import { Menu, MessageSquare, PanelLeft, SquareDashedMousePointer, ZoomIn, ZoomOut } from "lucide-react";
 import type { Platform } from "../lib/platform";
 import { WindowControls } from "./WindowControls";
 
@@ -19,6 +19,8 @@ interface Props {
   onToggleSidebar: () => void;
   chatOpen: boolean;
   onToggleChat: () => void;
+  areaMode: boolean;
+  onToggleArea: () => void;
   menuOpen: boolean;
   onToggleMenu: () => void;
 }
@@ -84,6 +86,15 @@ export function HeaderBar(p: Props) {
             </button>
             <button className="sr-btn sr-btn-flat sr-btn-icon" aria-label="Zoom in" title="Zoom in (Ctrl++)" onClick={p.onZoomIn}>
               <ZoomIn />
+            </button>
+            <button
+              className="sr-btn sr-btn-flat sr-btn-icon"
+              aria-label="Ask about an area"
+              title="Ask about an area: draw a box over an equation, table, figure or handwriting (Ctrl+Shift+A, or Alt-drag)"
+              aria-pressed={p.areaMode}
+              onClick={p.onToggleArea}
+            >
+              <SquareDashedMousePointer />
             </button>
             <button
               className="sr-btn sr-btn-flat sr-btn-icon"

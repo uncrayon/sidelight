@@ -48,11 +48,64 @@ function pdfjsAssets(): Plugin {
   };
 }
 
+/**
+ * Safari before 16.4 can't parse a regex lookbehind, and one anywhere in the bundle stops every
+ * script, leaving an empty window on older Macs. GFM's autolink literals use four. This moves each
+ * into its callback: mdast-util-find-and-replace resumes one character later when a callback
+ * returns false, just as the regex would after a failed lookbehind. The build then fails if any
+ * lookbehind is left, so a dependency that adds one is caught here rather than on someone's Mac.
+ */
+function noLookbehind(): Plugin {
+  // Each regex's start as written in the module, the same without the lookbehind, and the text
+  // before a match that the lookbehind ruled out.
+  const rules: { from: string; to: string; before: RegExp; callback: string }[] = [
+    { from: String.raw`/(?<![\da-z])(https?`, to: "/(https?", before: /[\da-z]$/i, callback: "findUrl" },
+    { from: String.raw`/(?<![\w+\-.@])xmpp:`, to: "/xmpp:", before: /[\w+\-.@]$/, callback: "findXmpp" },
+    { from: String.raw`/(?<![\w+\-.@])mailto:`, to: "/mailto:", before: /[\w+\-.@]$/, callback: "findMailto" },
+    {
+      from: String.raw`/(?<![\w+\-.]|(?:^|[^\d@A-Za-z])(?:mailto|xmpp):)(`,
+      to: "/(",
+      before: /[\w+\-.]$|(?:^|[^\d@A-Za-z])(?:mailto|xmpp):$/,
+      callback: "findEmail",
+    },
+  ];
+  return {
+    name: "no-lookbehind",
+    apply: "build",
+    transform(code, id) {
+      if (!id.replaceAll("\\", "/").includes("/mdast-util-gfm-autolink-literal/lib/index.js")) return;
+      for (const { from, to, before, callback } of rules) {
+        const use = new RegExp(String.raw`,\s*${callback}\s*\]`);
+        if (code.split(from).length !== 2 || !use.test(code))
+          this.error(`mdast-util-gfm-autolink-literal changed: update noLookbehind for ${callback}`);
+        code = code.replace(from, () => to).replace(use, () => `, notAfter(${before}, ${callback})]`);
+      }
+      return `${code}
+function notAfter(before, find) {
+  return (...args) => {
+    const match = args[args.length - 1];
+    return before.test(match.input.slice(0, match.index)) ? false : find(...args);
+  };
+}
+`;
+    },
+    generateBundle(_, bundle) {
+      for (const file of Object.values(bundle))
+        if (file.type === "chunk" && /\(\?<[=!]/.test(file.code))
+          this.error(`${file.fileName} has a regex lookbehind, which stops the app on Safari before 16.4`);
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig(() => ({
-  plugins: [react(), pdfjsAssets()],
-  // A desktop app loads its files from disk, so large chunks (pdf.js) cost little.
-  build: { chunkSizeWarningLimit: 1500 },
+  plugins: [react(), pdfjsAssets(), noLookbehind()],
+  build: {
+    // Macs show the app in the system's WebKit, as old as the macOS (Safari 15 on Catalina).
+    target: ["safari15", "chrome111", "firefox114"],
+    // A desktop app loads its files from disk, so large chunks (pdf.js) cost little.
+    chunkSizeWarningLimit: 1500,
+  },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

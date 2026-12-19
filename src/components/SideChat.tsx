@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, LoaderCircle, Square, X } from "lucide-react";
-import { ai, errorText, type ChatTurn, type Provider } from "../lib/ai";
+import { ai, errorText, textOnly, type Provider } from "../lib/ai";
 import { reduce, type Msg } from "../lib/chat";
 import { newId } from "../lib/docs";
-import { pageTexts, paperContext } from "../lib/paperText";
-import type { LoadedPaper } from "../lib/pdf";
+import { documentContext } from "../lib/paperText";
+import { chatTurns, nounOf, type LoadedPaper } from "../lib/document";
 import { Answer } from "./Answer";
+import { DictationError, DictationRow, insertDictated, MicButton, useDictation } from "./Dictation";
+import { dictation } from "../lib/dictation";
 
 /** Where the side chat sits in the chat panel: pixels from the panel's top or bottom, and how tall it may grow. */
 export type SidePlace = ({ top: number } | { bottom: number }) & { maxHeight: number };
@@ -13,12 +15,14 @@ export type SidePlace = ({ top: number } | { bottom: number }) & { maxHeight: nu
 interface Props {
   /** The side chat's own id: Claude and Codex keep it open apart from the main chat. */
   id: string;
+  /** Whether this paper's tab is the one showing: the dictation shortcut speaks to it. */
+  active: boolean;
   provider: Provider | null;
   web: boolean;
   paper: LoadedPaper;
   current: number;
-  /** The main chat up to the message the passage came from. */
-  history: ChatTurn[];
+  /** The main chat up to the message the passage came from, with its pictures. */
+  history: Msg[];
   quote: string;
   place: SidePlace;
   onJump: (index: number) => void;
@@ -31,13 +35,19 @@ const nameOf = (p: Provider) => (p.kind === "claude" ? "Claude" : p.kind === "co
  * A short conversation about a passage of the chat, kept out of the main chat. It knows the
  * paper and the chat up to that passage; closing it throws it away.
  */
-export function SideChat({ id, provider, web, paper, current, history, quote, place, onJump, onClose }: Props) {
+export function SideChat({ id, active, provider, web, paper, current, history, quote, place, onJump, onClose }: Props) {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [draft, setDraft] = useState("");
   const running = useRef<string | null>(null);
   const thread = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const busy = msgs.some((m) => m.streaming);
+  const dictate = useDictation({
+    active,
+    disabled: !provider,
+    onText: (text) => insertDictated(input.current, draft, text, setDraft),
+  });
+  const dictating = dictate.phase !== "idle";
 
   useEffect(() => {
     input.current?.focus();
@@ -63,16 +73,12 @@ export function SideChat({ id, provider, web, paper, current, history, quote, pl
     setDraft("");
     const prompt = msgs.length ? text : `About this part of our conversation:\n> ${quote.replace(/\n/g, "\n> ")}\n\n${text}`;
     const user: Msg = { id: newId(), role: "user", content: text, prompt };
-    const answer: Msg = { id: newId(), role: "assistant", content: "", status: "Reading the paper…", streaming: true };
-    const turns: ChatTurn[] = [
-      ...history,
-      ...msgs.filter((m) => !m.error && m.content.trim()).map((m) => ({ role: m.role, content: m.prompt ?? m.content })),
-      { role: "user", content: prompt },
-    ];
+    const answer: Msg = { id: newId(), role: "assistant", content: "", status: `Reading the ${nounOf(paper)}…`, streaming: true };
+    const asked = [...history, ...msgs.filter((m) => !m.error && m.content.trim()), user];
     setMsgs((ms) => [...ms, user, answer]);
     try {
-      const texts = await pageTexts(paper.doc);
-      const context = paperContext(paper.title ?? paper.fileName, texts, provider.maxPaperChars, current);
+      const turns = await chatTurns(paper, asked, 0, textOnly(provider));
+      const { context } = await documentContext(paper, provider, current);
       running.current = answer.id;
       await ai.ask({ id: answer.id, provider: provider.id, web, paper: context, messages: turns, chat: id }, (e) =>
         update(answer.id, (m) => reduce(m, e)),
@@ -120,26 +126,33 @@ export function SideChat({ id, provider, web, paper, current, history, quote, pl
           )}
         </div>
       )}
-      <div className="side-chat-input">
+      <DictationError d={dictate} />
+      <div className={dictating ? "side-chat-input dictating" : "side-chat-input"}>
         <textarea
           ref={input}
           rows={1}
           aria-label="Ask in the side chat"
-          placeholder={provider ? `Reply to ${nameOf(provider)}` : "Connect a model first"}
+          placeholder={dictating ? "Speak; your words appear here" : provider ? `Reply to ${nameOf(provider)}` : "Connect a model first"}
           disabled={!provider}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Escape") {
               e.preventDefault();
-              onClose();
+              if (dictate.card) dictate.closeCard();
+              else onClose();
             } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               send();
             }
           }}
         />
-        {busy ? (
+        {dictating ? (
+          <DictationRow d={dictate} small />
+        ) : (
+          dictation.available() && <MicButton d={dictate} disabled={!provider} small />
+        )}
+        {dictating ? null : busy ? (
           <button className="sr-btn sr-btn-circular sr-btn-small" aria-label="Stop" title="Stop" onClick={() => running.current && ai.cancel(running.current)}>
             <Square />
           </button>

@@ -7,7 +7,14 @@ export interface Quote {
   page: number;
   /** A passage of the chat rather than of the paper. */
   fromChat?: boolean;
+  /** An area of the page the reader boxed, such as an equation, a table, a figure or handwriting. */
+  area?: Rect;
+  /** The area's picture, kept when it can't be drawn again from the page: an EPUB's. */
+  image?: string;
 }
+
+/** What a quote says in a list or an export: an area with no text gets a name. */
+export const quoteText = (q: Quote) => q.text || `[Area of page ${q.page + 1}]`;
 
 export type HighlightColor = "yellow" | "green" | "blue" | "red" | "purple";
 export const COLORS: HighlightColor[] = ["yellow", "green", "blue", "red", "purple"];
@@ -50,10 +57,16 @@ export interface StoredMsg {
   role: "user" | "assistant";
   content: string;
   prompt?: string;
+  /** The question as asked, when the chat shows a shorter one ("As LaTeX"). */
+  asked?: string;
   quote?: Quote | null;
+  /** Scanned pages whose pictures went with the question. */
+  pages?: number[];
+  /** Sent without its picture to this model, which can't see pictures. */
+  textOnly?: string;
   label?: string;
   stopped?: boolean;
-  error?: { message: string; kind: "signIn" | "key" | "other" };
+  error?: { message: string; kind: "signIn" | "key" | "pictures" | "other" };
 }
 
 export interface PastChat {

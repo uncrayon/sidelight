@@ -1,6 +1,7 @@
 //! Claude and Codex through their command-line tools, which use the person's own
-//! subscription. Each question runs in an empty scratch folder with no tools but web search,
-//! so text in a PDF can't get a model to read files or run commands.
+//! subscription. Each question runs in an empty scratch folder with no tools but web search
+//! and, for a long document, the book tools, which read only that document. So text in a PDF
+//! can't get a model to read other files or run commands.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -12,6 +13,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 use super::events::{ChatEvent, ClaudeStream, CodexStream, ErrorKind, codex_error, error};
+use super::prompt::{self, Picture};
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -165,9 +167,19 @@ impl Scratch {
     }
 
     pub(super) fn file(&self, name: &str, contents: &str) -> Result<PathBuf, String> {
+        self.bytes(name, contents.as_bytes())
+    }
+
+    pub(super) fn bytes(&self, name: &str, contents: &[u8]) -> Result<PathBuf, String> {
         let path = self.base.join(name);
         std::fs::write(&path, contents).map_err(|e| format!("Could not write {name}: {e}"))?;
         Ok(path)
+    }
+
+    /// Writes a picture beside the work folder, for Codex to attach; `n` keeps names apart.
+    pub(super) fn picture(&self, p: &Picture, n: usize) -> Result<PathBuf, ChatEvent> {
+        let bytes = p.image.bytes().ok_or_else(|| error("A picture couldn't be read.", ErrorKind::Other))?;
+        self.bytes(&format!("image-{n}-{}.{}", p.number, p.image.ext()), &bytes).map_err(|e| error(e, ErrorKind::Other))
     }
 }
 
@@ -184,9 +196,62 @@ pub struct Ask<'a> {
     /// How hard the model thinks: low to max. Checked to be a plain lowercase word.
     pub effort: Option<&'a str>,
     pub web: bool,
+    /// A long document's text, for the book tools.
+    pub book: Option<&'a Path>,
+    /// Pictures that go with the prompt.
+    pub images: &'a [Picture],
 }
 
 const WEB_TOOLS: &str = "WebSearch,WebFetch";
+
+/// The book tools' server: this app, started to answer for one book's file. Codex keeps its own
+/// list of servers, so the name there is one the person is unlikely to have used.
+pub(super) const CLAUDE_BOOK: &str = "book";
+pub(super) const CODEX_BOOK: &str = "sidelight_book";
+
+pub(super) struct BookServer {
+    pub command: PathBuf,
+    pub args: Vec<String>,
+    /// What the server needs from this app's environment to start: an AppImage's libraries.
+    pub env: Vec<(String, String)>,
+}
+
+pub(super) fn book_server(book: &Path) -> Result<BookServer, ChatEvent> {
+    let command = std::env::current_exe().map_err(|e| error(format!("Could not find Sidelight's own program: {e}"), ErrorKind::Other))?;
+    // Tests run from a test program, which can't serve books: they point at the built app.
+    #[cfg(test)]
+    let command = std::env::var_os("SIDELIGHT_BOOK_SERVER").map(PathBuf::from).unwrap_or(command);
+    let env = ["LD_LIBRARY_PATH"].iter().filter_map(|k| Some((k.to_string(), std::env::var(k).ok()?))).collect();
+    Ok(BookServer { command, args: vec!["--book-server".into(), book.to_string_lossy().into_owned()], env })
+}
+
+fn claude_tools(web: bool, book: bool) -> String {
+    let mut tools: Vec<String> = vec![];
+    if web {
+        tools.push(WEB_TOOLS.into());
+    }
+    if book {
+        tools.extend([crate::book::SEARCH, crate::book::READ].map(|t| format!("mcp__{CLAUDE_BOOK}__{t}")));
+    }
+    tools.join(",")
+}
+
+/// `-c` settings that give Codex the book tools.
+pub(super) fn codex_book_flags(book: &Path) -> Result<Vec<String>, ChatEvent> {
+    let server = book_server(book)?;
+    let toml = |s: &str| serde_json::to_string(s).unwrap_or_default();
+    let mut flags = vec![
+        "-c".to_string(),
+        format!("mcp_servers.{CODEX_BOOK}.command={}", toml(&server.command.to_string_lossy())),
+        "-c".to_string(),
+        format!("mcp_servers.{CODEX_BOOK}.args=[{}]", server.args.iter().map(|a| toml(a)).collect::<Vec<_>>().join(",")),
+    ];
+    for (k, v) in &server.env {
+        flags.push("-c".into());
+        flags.push(format!("mcp_servers.{CODEX_BOOK}.env.{k}={}", toml(v)));
+    }
+    Ok(flags)
+}
 
 /// Codex features that stay off: no way to run commands, browse, use apps or start other
 /// agents, only the model and web search if allowed. Web search runs through code mode, so
@@ -217,7 +282,8 @@ pub(super) async fn find_claude() -> Result<PathBuf, ChatEvent> {
 pub(super) fn claude_command(bin: &Path, scratch: &Scratch, ask: &Ask<'_>, live: bool) -> Result<Command, ChatEvent> {
     let mut cmd = command(bin);
     cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
-    if live {
+    // Pictures can only come in as JSON messages.
+    if live || !ask.images.is_empty() {
         cmd.args(["--input-format", "stream-json"]);
     }
     // No MCP servers, hooks, plugins or saved sessions.
@@ -227,10 +293,16 @@ pub(super) fn claude_command(bin: &Path, scratch: &Scratch, ask: &Ask<'_>, live:
         // cmd.exe caps a command line at 8191 characters.
         .arg("--system-prompt-file")
         .arg(scratch.file("system.md", ask.system).map_err(|e| error(e, ErrorKind::Other))?);
-    if ask.web {
-        cmd.args(["--tools", WEB_TOOLS, "--allowedTools", WEB_TOOLS]);
-    } else {
-        cmd.args(["--tools", ""]);
+    cmd.args(["--tools", if ask.web { WEB_TOOLS } else { "" }]);
+    if let Some(book) = ask.book {
+        let server = book_server(book)?;
+        let env: serde_json::Map<String, serde_json::Value> = server.env.into_iter().map(|(k, v)| (k, v.into())).collect();
+        let config = serde_json::json!({ "mcpServers": { CLAUDE_BOOK: { "type": "stdio", "command": server.command, "args": server.args, "env": env } } });
+        cmd.arg("--mcp-config").arg(scratch.file("mcp.json", &config.to_string()).map_err(|e| error(e, ErrorKind::Other))?);
+    }
+    let allowed = claude_tools(ask.web, ask.book.is_some());
+    if !allowed.is_empty() {
+        cmd.args(["--allowedTools", &allowed]);
     }
     if let Some(m) = ask.model {
         cmd.args(["--model", m]);
@@ -246,12 +318,21 @@ pub async fn ask_claude(ask: Ask<'_>, emit: &mut (dyn FnMut(ChatEvent) + Send)) 
     let bin = find_claude().await?;
     let scratch = Scratch::new().map_err(|e| error(e, ErrorKind::Other))?;
     let cmd = claude_command(&bin, &scratch, &ask, false)?;
+    let input = match ask.images {
+        [] => ask.prompt.to_string(),
+        pics => format!("{}\n", user_message(prompt::claude_content(ask.prompt, pics))),
+    };
     let mut parser = ClaudeStream::default();
-    run(cmd, &scratch.work, ask.prompt, |line| parser.feed(line), emit).await?;
+    run(cmd, &scratch.work, &input, |line| parser.feed(line), emit).await?;
     if !parser.finished {
         return Err(error("Claude stopped before finishing its answer.", ErrorKind::Other));
     }
     Ok(())
+}
+
+/// A question as Claude's streaming input takes it.
+pub(super) fn user_message(content: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "type": "user", "message": { "role": "user", "content": content } })
 }
 
 pub(super) async fn find_codex() -> Result<PathBuf, ChatEvent> {
@@ -272,11 +353,19 @@ pub async fn ask_codex(ask: Ask<'_>, emit: &mut (dyn FnMut(ChatEvent) + Send)) -
     for feature in CODEX_OFF {
         cmd.args(["--disable", feature]);
     }
+    if let Some(book) = ask.book {
+        cmd.args(codex_book_flags(book)?);
+    }
     if let Some(m) = ask.model {
         cmd.args(["--model", m]);
     }
     if let Some(e) = ask.effort {
         cmd.args(["-c", &format!("model_reasoning_effort=\"{e}\"")]);
+    }
+    // One flag per picture, with `=`, so the prompt's `-` isn't taken for one.
+    for p in ask.images {
+        let path = scratch.picture(p, 0)?;
+        cmd.arg(format!("--image={}", path.to_string_lossy()));
     }
     cmd.arg("-");
     let prompt = format!("{}\n\n{}", ask.system, ask.prompt);
