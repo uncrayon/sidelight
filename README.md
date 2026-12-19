@@ -14,6 +14,7 @@ A desktop app for reading research papers and books with an AI beside you, in th
 - Select text to highlight it in five colours, add a note, ask about it, copy it or make flashcards from it. Click a highlight to change it.
 - Draw a box over an equation, a table, a figure or handwriting (the area button in the header, Ctrl+Shift+A, or Alt-drag) and the model gets a picture of it: ask about it, or have it written out as LaTeX, as a table (**Copy table** pastes into a spreadsheet) or as text. Code blocks in answers have their own **Copy** button.
 - Scanned pages work too: questions about a page with no text send a picture of it, and any drag on such a page draws a box.
+- Recognize the text of a scanned PDF, so it can be searched, selected, highlighted and asked about like any other, by models that can't see pictures too. A bar over the scan offers it; the recognizer ([PP-OCRv5](https://github.com/PaddlePaddle/PaddleOCR) by PaddleOCR, 12.9 MB) is downloaded once, then scans are read as they're opened, on your computer, the page you're on first. Each file is read once. It reads English, Spanish and other Latin-alphabet languages; equations and tables come out piece by piece, so those are better asked about with the page's picture (Claude or Codex). It runs in a process of its own at low priority, on up to six processor cores; a dense page took about 1.5 seconds on a fast desktop processor, and takes a few seconds on a small laptop.
 - Sidebar (F9) with page thumbnails, the outline, your notes and your flashcards (Ctrl+1 to Ctrl+4).
 - Chat panel (Ctrl+J): ask about the paper and get answers that cite its pages, with Markdown and LaTeX. Page citations jump to the page; web and paper sources open in your browser. Each paper keeps its chat and earlier chats.
 - Long books don't go to the model whole. It gets the table of contents and the chapter you're reading, and is told your page. Claude and Codex can search the rest of the book and read any pages they need, through a small tool server built into Sidelight that can read nothing but that book's text. With an API key, the passages that best match your question are sent along instead.
@@ -33,7 +34,7 @@ Everything stays on your computer, as JSON files in Sidelight's data folder:
 - macOS: `~/Library/Application Support/io.github.uncrayon.sidelight/`
 - Windows: `%APPDATA%\io.github.uncrayon.sidelight\`
 
-`library/` holds the list of papers (`library.json`), all flashcards (`cards.json`) and one file per paper with its highlights, notes, saved answers and chats. Papers are known by their content, so a PDF that is moved or renamed keeps its notes. `papers/` holds the PDFs Sidelight downloaded. Removing a paper from the library deletes its notes and cards, and the downloaded copy; a PDF you opened from your own folders is never touched.
+`ocr/` holds the text recognized on scanned PDFs, one file per paper; the recognizer itself is in `ocr-models/`, and Settings can remove it. `library/` holds the list of papers (`library.json`), all flashcards (`cards.json`) and one file per paper with its highlights, notes, saved answers and chats. Papers are known by their content, so a PDF that is moved or renamed keeps its notes. `papers/` holds the PDFs Sidelight downloaded. Removing a paper from the library deletes its notes and cards, its recognized text, and the downloaded copy; a PDF you opened from your own folders is never touched.
 
 ## Install
 
@@ -80,6 +81,18 @@ To check dictation, this listens for 6 seconds in the real app (speak meanwhile)
 
 ```bash
 VITE_DICTATE=6 npm run tauri dev
+```
+
+To check text recognition, this opens a scanned PDF served by Vite, lets the reader recognize it, tries find and closes. Put the two models in the data folder's `ocr-models/` first (Settings downloads them). Run it twice: the second time the saved text is used. In a plain browser, `?mockai&ocr=installed` pretends to recognize pages.
+
+```bash
+VITE_OCR=/@fs/path/to/scan.pdf npm run tauri dev
+```
+
+The recognizer alone, on grey PGM pictures of pages:
+
+```bash
+cd src-tauri && SIDELIGHT_OCR_MODELS=/path/to/ocr-models SIDELIGHT_OCR_PAGES=page1.pgm,page2.pgm cargo test --release --lib reads_pages -- --ignored --nocapture
 ```
 
 ## Design
@@ -156,10 +169,12 @@ The version lives in `package.json`; `tauri.conf.json` reads it from there. When
 - `src-tauri/` — the Rust side: window setup, the `read_document` command, which only reads PDF and EPUB files, and `src/ai/`, which runs the models (Claude and Codex command-line tools, OpenAI-compatible APIs), keeps settings and keys, and streams answers.
 - `src-tauri/src/book.rs` — a long book's text, searched (BM25) for the model: `sidelight --book-server <file>` serves it to Claude and Codex as `search_book` and `read_pages` over MCP.
 - `src-tauri/src/dictation/` — dictation: the microphone (`record.rs`, with cpal), the speech model's download (`model.rs`) and the speech engine ([transcribe-cpp](https://crates.io/crates/transcribe-cpp)), which runs as `sidelight --dictation-worker <model>` so a crash in it can't close the app (`engine.rs`).
+- `src-tauri/src/ocr/` — text recognition for scans: finding the lines and reading them (`engine.rs`, PaddleOCR's models run by [rten](https://github.com/robertknight/rten), in pure Rust), in a process of its own, `sidelight --ocr-worker` (`worker.rs`), and the download and the saved results (`mod.rs`). `src-tauri/src/download.rs` downloads and checks the models for dictation and recognition.
 - `src-tauri/src/library.rs` — saving documents, downloading papers from arXiv, DOIs and web addresses, and saving exports.
 - `src/lib/` — pdf.js loading, file opening, platform detection, the model commands (`ai.ts`) and what the model is given to read (`paperText.ts`).
 - `src/lib/document.ts`, `epub.ts`, `zip.ts` — one interface over PDFs and EPUBs; EPUBs are unzipped, cleaned (no scripts, forms or outside requests) and laid out in fixed-size pages, one CSS column per page.
 - `src/lib/docs.ts`, `library.ts`, `paperData.ts`, `cards.ts` — what's saved: the library, each paper's notes and chats, and flashcards with their schedule.
+- `src/lib/ocr.ts`, `ocrText.ts` — recognizing a scan's pages in turn, and laying out the words found as a page's text for search, selection and the chat.
 - `src/lib/geometry.ts`, `links.ts` — where text sits on the page: highlights, search matches and what links point to.
 - `src/lib/exporting.ts` — Markdown and Anki exports.
 - `src/lib/updates.ts` — checking for, downloading and installing new versions.
@@ -171,3 +186,5 @@ The version lives in `package.json`; `tauri.conf.json` reads it from there. When
 GNU General Public License v3.0 or later. See [LICENSE](LICENSE).
 
 Dictation uses NVIDIA's [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), as converted to GGUF and quantized by [handy-computer](https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf). It is downloaded by the app, not shipped with it.
+
+Text recognition uses PaddleOCR's [PP-OCRv5 mobile detection](https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx) and [Latin recognition](https://huggingface.co/PaddlePaddle/latin_PP-OCRv5_mobile_rec_onnx) models, licensed under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0), downloaded by the app, not shipped with it, and run with [rten](https://github.com/robertknight/rten) (MIT or Apache 2.0).

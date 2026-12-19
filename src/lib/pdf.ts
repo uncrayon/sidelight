@@ -1,9 +1,10 @@
 // The legacy build brings what an older system WebView lacks: the modern one needs Safari 18.4
 // or newer just to load, which leaves Macs on Monterey or earlier with an empty window.
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
-import type { PDFDocumentProxy, RefProxy } from "pdfjs-dist/types/src/display/api";
+import type { PDFDocumentProxy, RefProxy, TextContent } from "pdfjs-dist/types/src/display/api";
 import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import type { OutlineEntry, PageSize, PdfPaper } from "./document";
+import { looksEmpty, ocrLines, ocrPageText, ocrTextContent } from "./ocrText";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -88,10 +89,10 @@ export async function renderCover(doc: PDFDocumentProxy, width = 240): Promise<s
   return url;
 }
 
-/** Text of every page, read once per paper. */
+/** Text of every page as the PDF has it, read once per paper. */
 const texts = new WeakMap<PDFDocumentProxy, Promise<string[]>>();
 
-export function pageTexts(doc: PDFDocumentProxy): Promise<string[]> {
+export function nativeTexts(doc: PDFDocumentProxy): Promise<string[]> {
   let got = texts.get(doc);
   if (!got) {
     got = (async () => {
@@ -111,4 +112,27 @@ export function pageTexts(doc: PDFDocumentProxy): Promise<string[]> {
     texts.set(doc, got);
   }
   return got;
+}
+
+/** Text of every page: the PDF's own, or on a scanned page the text recognized so far. */
+export async function pageTexts(doc: PDFDocumentProxy): Promise<string[]> {
+  const own = await nativeTexts(doc);
+  return own.map((text, i) => {
+    const lines = looksEmpty(text) ? ocrLines(doc, i) : undefined;
+    return lines?.length ? ocrPageText(lines) : text;
+  });
+}
+
+/**
+ * A page's text with where it sits, for its text layer and for search: the PDF's own, or on a
+ * scanned page the words recognized on it.
+ */
+export async function textContentOf(doc: PDFDocumentProxy, index: number): Promise<TextContent> {
+  const page = await doc.getPage(index + 1);
+  const own = await page.getTextContent();
+  if (ocrLines(doc, index)?.length && looksEmpty(own.items.map((i) => ("str" in i ? i.str : "")).join(""))) {
+    const recognized = await ocrTextContent(doc, index);
+    if (recognized) return recognized;
+  }
+  return own;
 }

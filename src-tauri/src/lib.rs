@@ -1,7 +1,9 @@
 mod ai;
 pub mod book;
 pub mod dictation;
+mod download;
 mod library;
+pub mod ocr;
 
 use std::path::PathBuf;
 
@@ -63,6 +65,7 @@ pub fn run() {
             app.manage(ai::AiState::new(config, app.path().app_cache_dir()?));
             app.manage(library::Library::new(app.path().app_data_dir()?));
             app.manage(dictation::Dictation::new(app.path().app_data_dir()?));
+            app.manage(ocr::Ocr::new(app.path().app_data_dir()?));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -96,6 +99,14 @@ pub fn run() {
             dictation::dictation_start,
             dictation::dictation_stop,
             dictation::dictation_cancel,
+            ocr::ocr_status,
+            ocr::ocr_install,
+            ocr::ocr_cancel_install,
+            ocr::ocr_remove,
+            ocr::ocr_page,
+            ocr::ocr_saved,
+            ocr::ocr_forget,
+            ocr::ocr_stop,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Sidelight");

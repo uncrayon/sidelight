@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { RenderTask } from "pdfjs-dist/types/src/display/api";
-import { pdfjs, type PDFDocumentProxy } from "../lib/pdf";
+import { pdfjs, textContentOf, type PDFDocumentProxy } from "../lib/pdf";
+import { onOcr } from "../lib/ocrText";
 import { forgetDrawn, keepDrawn, schedule, type Ticket } from "../lib/renderQueue";
 
 interface Props {
@@ -131,6 +132,18 @@ export const PageCanvas = memo(function PageCanvas({ doc, index, scale, width, h
     if (kind === "page") ticket.current?.setPriority(visible ? 0 : 1);
   }, [visible, kind]);
 
+  // A scanned page's text arrives when it's recognized: its text layer is made again.
+  const [textVersion, setTextVersion] = useState(0);
+  useEffect(() => {
+    if (kind !== "page") return;
+    return onOcr((d, page) => {
+      if (d !== doc || page !== index) return;
+      textLayer.current?.remove();
+      textLayer.current = null;
+      setTextVersion((v) => v + 1);
+    });
+  }, [doc, index, kind]);
+
   const hasDrawing = drawnScale !== null;
   useEffect(() => {
     const host = ref.current;
@@ -146,7 +159,7 @@ export const PageCanvas = memo(function PageCanvas({ doc, index, scale, width, h
         const container = document.createElement("div");
         container.className = "textLayer";
         layer = new pdfjs.TextLayer({
-          textContentSource: page.streamTextContent(),
+          textContentSource: await textContentOf(doc, index),
           container,
           viewport: page.getViewport({ scale: Number(host.style.getPropertyValue("--scale-factor")) || 1 }),
         });
@@ -172,7 +185,7 @@ export const PageCanvas = memo(function PageCanvas({ doc, index, scale, width, h
       root.removeEventListener("scroll", wait);
       layer?.cancel();
     };
-  }, [visible, hasDrawing, root, doc, index, kind]);
+  }, [visible, hasDrawing, root, doc, index, kind, textVersion]);
 
   return (
     <div ref={ref} className={className} style={{ width, height }} data-page={index + 1} aria-label={label}>

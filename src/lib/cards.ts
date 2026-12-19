@@ -186,7 +186,7 @@ ${quoted(text)}${note.trim() ? `\n\nMy note on it: ${note.trim()}` : ""}`,
 /** Asks a model for cards. Rejects with a message to show if it fails. */
 export async function writeCards(o: { id: string; provider: Provider; paper: LoadedPaper; focus: number; instruction: string }): Promise<Draft[]> {
   const { context, texts } = await documentContext(o.paper, o.provider, o.focus);
-  if (!hasText(texts)) throw new Error(`This ${o.paper.kind === "epub" ? "book" : "PDF"} has no text to read: it may be a scan.`);
+  if (!hasText(texts)) throw new Error(`This ${o.paper.kind === "epub" ? "book" : "PDF"} has no text to read: it may be a scan. Recognize its text first.`);
   const got = { text: "", error: null as string | null, ended: false };
   await ai.ask(
     { id: o.id, provider: o.provider.id, web: false, paper: context, messages: [{ role: "user", content: o.instruction }], mode: "cards" },

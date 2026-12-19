@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, Check, ChevronLeft, Copy, Download, KeyRound, LoaderCircle, Mic, Plus, RefreshCw, Server, Terminal, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, ChevronLeft, Copy, Download, KeyRound, LoaderCircle, Mic, Plus, RefreshCw, ScanText, Server, Terminal, Trash2 } from "lucide-react";
 import { ai, errorText, type Overview, type Provider } from "../lib/ai";
 import type { Platform } from "../lib/platform";
 import { openExternal } from "./Answer";
@@ -7,6 +7,7 @@ import { WindowControls } from "./WindowControls";
 import { appVersion, canUpdate, findUpdate, type Update } from "../lib/updates";
 import { cancelSpeechDownload, dictation, downloadSpeech, MB, refreshSpeech, removeSpeech, useSpeech } from "../lib/dictation";
 import { DICTATE_KEYS } from "./Dictation";
+import { cancelOcrDownload, downloadOcr, MB as ocrMB, ocr, refreshOcr, removeOcr, useOcrModel } from "../lib/ocr";
 
 interface Props {
   platform: Platform;
@@ -163,6 +164,15 @@ export function SettingsView({ platform, overview, onChanged, onBack, onUpdate }
               <span className="sr-group-label">Dictation</span>
               <ul className="sr-list">
                 <SpeechRow />
+              </ul>
+            </>
+          )}
+
+          {ocr.available() && (
+            <>
+              <span className="sr-group-label">Scanned pages</span>
+              <ul className="sr-list">
+                <RecognizerRow />
               </ul>
             </>
           )}
@@ -550,6 +560,75 @@ function SpeechRow() {
       </span>
       <span className="sr-row-text">
         <span>Speech model</span>
+        <span className="sr-row-subtitle">{subtitle}</span>
+        {error && <span className="sr-row-subtitle settings-error">{error}</span>}
+      </span>
+      {action}
+    </li>
+  );
+}
+
+/** The text recognizer for scanned PDFs: where it stands, and a way to free its space. */
+function RecognizerRow() {
+  const { status, error } = useOcrModel();
+  useEffect(() => {
+    void refreshOcr();
+  }, []);
+  if (!status) return null;
+  const link = (url: string, text: string) => (
+    <a href={url} onClick={(e) => (e.preventDefault(), openExternal(url))}>
+      {text}
+    </a>
+  );
+  const credit = (
+    <>
+      {link("https://huggingface.co/PaddlePaddle/latin_PP-OCRv5_mobile_rec_onnx", "PP-OCRv5")} by PaddleOCR,{" "}
+      {link("https://www.apache.org/licenses/LICENSE-2.0", "Apache 2.0")}
+    </>
+  );
+  let subtitle;
+  let action = null;
+  if (status.downloading !== null) {
+    subtitle = `Downloading, ${ocrMB(status.downloading)} of ${ocrMB(status.size)} MB…`;
+    action = (
+      <button className="sr-btn" onClick={() => void cancelOcrDownload()}>
+        Cancel
+      </button>
+    );
+  } else if (status.installed) {
+    subtitle = (
+      <>
+        {credit} · {ocrMB(status.size)} MB on this computer. Scanned PDFs are read as they're opened, so they can be searched,
+        selected and copied. Latin-alphabet languages only.
+      </>
+    );
+    action = (
+      <button className="sr-btn" onClick={() => void removeOcr()}>
+        <Trash2 />
+        Remove
+      </button>
+    );
+  } else {
+    subtitle = (
+      <>
+        {credit} · {ocrMB(status.size)} MB, downloaded once. Reads the text of scanned PDFs on this computer, in English and
+        other Latin-alphabet languages.
+      </>
+    );
+    action = (
+      <button className="sr-btn" onClick={() => void downloadOcr()}>
+        <Download />
+        {status.partial > 0 ? "Carry on" : "Download"}
+      </button>
+    );
+  }
+  return (
+    <li className="sr-row">
+      <span className="sr-row-icon">
+        <ScanText />
+      </span>
+      <span className="sr-row-text">
+        <span>Text recognizer</span>
         <span className="sr-row-subtitle">{subtitle}</span>
         {error && <span className="sr-row-subtitle settings-error">{error}</span>}
       </span>

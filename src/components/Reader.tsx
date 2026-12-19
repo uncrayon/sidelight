@@ -17,6 +17,8 @@ import { NotesView } from "./NotesView";
 import { PaneResizer } from "./PaneResizer";
 import { SelectionMenu } from "./SelectionMenu";
 import { AreaSelect, type AreaAsk } from "./AreaSelect";
+import { ScanBar } from "./ScanBar";
+import { recognitionOf, setActiveRecognition } from "../lib/ocr";
 import { Sidebar, type SidebarView } from "./Sidebar";
 import { Viewer, type Jump, type LinkHandlers, type Zoom } from "./Viewer";
 
@@ -94,6 +96,15 @@ export function Reader(p: Props) {
   useEffect(() => {
     recordPage(tab.id, tab.view.current);
   }, [tab.id, tab.view.current]);
+
+  // Scanned pages: the reading tab's are recognized, the page on screen and its neighbours first.
+  const recognition = useMemo(() => recognitionOf(tab.paper), [tab.paper]);
+  useEffect(() => {
+    if (active) setActiveRecognition(recognition);
+  }, [active, recognition]);
+  useEffect(() => {
+    recognition?.setFocus(tab.view.current);
+  }, [recognition, tab.view.current]);
 
   // --- Highlights and notes
 
@@ -411,6 +422,7 @@ export function Reader(p: Props) {
             </button>
           </div>
         )}
+        <ScanBar paper={tab.paper} recognition={recognition} />
         <Viewer
           paper={tab.paper}
           zoom={tab.view.zoom}

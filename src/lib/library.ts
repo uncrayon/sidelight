@@ -86,6 +86,8 @@ export async function forgetPaper(entry: PaperEntry) {
   if (inTauri() && entry.source.kind !== "file" && entry.source.path) {
     await invoke("paper_file_delete", { path: entry.source.path }).catch(() => {});
   }
+  // The text recognized on its scanned pages.
+  if (inTauri()) await invoke("ocr_forget", { paper: entry.id }).catch(() => {});
 }
 
 /** "arXiv 1706.03762", "DOI 10.1038/…", "example.com", or the file name. */

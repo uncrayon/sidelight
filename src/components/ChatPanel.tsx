@@ -29,7 +29,7 @@ import { chatSelection, type ChatPick } from "../lib/chatSelection";
 import { newId as sideId } from "../lib/docs";
 import type { PastChat, Quote, SavedAnswer, StoredMsg } from "../lib/paperData";
 import { reduce, type Msg } from "../lib/chat";
-import { chatTurns, looksScanned, nounOf, pictureCount, picturesOf, quotePicture, type LoadedPaper } from "../lib/document";
+import { chatTurns, looksScanned, nativeTextsOf, nounOf, pictureCount, picturesOf, quotePicture, type LoadedPaper } from "../lib/document";
 import { documentContext, hasText } from "../lib/paperText";
 import { Answer, hostOf, openExternal, sourcesOf } from "./Answer";
 import { AREA_ASKS, type AreaAsk } from "./AreaSelect";
@@ -287,15 +287,18 @@ export function ChatPanel({
       if (blind && area && !q?.text.trim()) return fail(`${who} can't see pictures, and this area has no text to send. ${canSee}`);
       const { context, texts } = await documentContext(paper, provider, q?.page ?? current);
       if (!hasText(texts) && paper.kind === "epub") return fail("This book has no text to read.");
-      if (!hasText(texts) && blind) return fail(`This ${nounOf(paper)} is scanned, and ${who} can't see pictures, so it has nothing to read. ${canSee}`);
-      // A scanned page goes as a picture when the question isn't about a passage or an area.
-      const scanned = paper.kind === "pdf" && !q && looksScanned(texts, current);
+      if (!hasText(texts) && blind)
+        return fail(`This ${nounOf(paper)} is scanned, and ${who} can't see pictures, so it has nothing to read yet. Recognize its text first, or choose a model that can see pictures, like Claude or Codex.`);
+      // A scanned page goes as a picture when the question isn't about a passage or an area,
+      // its recognized text, if any, with the rest of the paper.
+      const scanned = paper.kind === "pdf" && !q && looksScanned(await nativeTextsOf(paper), current);
       const pages = blind ? [] : (again?.pages ?? (scanned ? [current] : []));
       // A book's model sees only some pages, so it's told which one the reader is on. The note
       // is kept with the question, so the chat as the model has it stays the same.
       let asked = prompt;
       if (pages.length) asked = `${prompt}\n\n(I'm reading page ${pages[0] + 1}, a scanned page: its picture is attached.)`;
-      else if (scanned) asked = `${prompt}\n\n(I'm reading page ${current + 1}, a scanned page with no text. I can't send you its picture.)`;
+      else if (scanned)
+        asked = `${prompt}\n\n(I'm reading page ${current + 1}, a scanned page. I can't send you its picture${texts[current]?.trim() ? "; its text was recognized automatically" : ", and it has no text"}.)`;
       else if (context.partial && !q) asked = `${prompt}\n\n(I'm reading page ${current + 1}.)`;
       const dropped = blind && scanned;
       if (asked !== prompt || pages.length || dropped)

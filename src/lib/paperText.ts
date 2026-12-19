@@ -1,6 +1,6 @@
 import { ai, type PaperContext, type Provider } from "./ai";
 import { inTauri } from "./platform";
-import { outlineOf, textsOf, type LoadedPaper, type OutlineEntry } from "./document";
+import { outlineOf, recognizedPages, textsOf, type LoadedPaper, type OutlineEntry } from "./document";
 
 /**
  * A document this long or longer is a book: it's not sent whole with every question. The model
@@ -100,22 +100,45 @@ export function bookWindow(texts: string[], outline: OutlineEntry[] | null, focu
 
 const stored = new Map<string, Promise<boolean>>();
 
-/** Hands a book's text to the app, which keeps it for the model to search. Once per book. */
-function storeBook(id: string, title: string, texts: string[]): Promise<boolean> {
+/**
+ * Hands a book's text to the app, which keeps it for the model to search. Once per book, and
+ * again when more of its scanned pages have been recognized (`version`).
+ */
+function storeBook(id: string, title: string, texts: string[], version = 0): Promise<boolean> {
   if (!inTauri()) return Promise.resolve(false);
-  let done = stored.get(id);
+  const key = `${id}:${version}`;
+  let done = stored.get(key);
   if (!done) {
     done = ai.storeBook(id, title, texts).then(
       () => true,
       (e) => {
         console.error(e);
-        stored.delete(id);
+        stored.delete(key);
         return false;
       },
     );
-    stored.set(id, done);
+    stored.set(key, done);
   }
   return done;
+}
+
+/** "1–3, 7 and 9" */
+export function pageRanges(pages: number[]): string {
+  const runs: string[] = [];
+  for (let k = 0; k < pages.length; ) {
+    let end = k;
+    while (end + 1 < pages.length && pages[end + 1] === pages[end] + 1) end++;
+    runs.push(end > k ? `${pages[k] + 1}–${pages[end] + 1}` : String(pages[k] + 1));
+    k = end + 1;
+  }
+  return runs.length > 1 ? `${runs.slice(0, -1).join(", ")} and ${runs[runs.length - 1]}` : (runs[0] ?? "");
+}
+
+/** What the model is told about text that was recognized on scanned pages. */
+function recognizedNote(recognized: number[], pages: number, noun: string): string {
+  if (!recognized.length) return "";
+  const which = recognized.length === pages ? `This ${noun} is scanned. Its text` : `Page${recognized.length > 1 ? "s" : ""} ${pageRanges(recognized)} ${recognized.length > 1 ? "are scans. Their text" : "is a scan. Its text"}`;
+  return `(${which} was recognized automatically and may have errors, mostly in equations, tables and figures.)\n\n`;
 }
 
 /**
@@ -123,19 +146,20 @@ function storeBook(id: string, title: string, texts: string[]): Promise<boolean>
  * book's contents and the pages around `focus`, with its whole text kept for searching.
  */
 export async function documentContext(paper: LoadedPaper, provider: Provider, focus: number): Promise<{ context: PaperContext; texts: string[] }> {
-  const texts = await textsOf(paper);
+  const [texts, recognized] = await Promise.all([textsOf(paper), recognizedPages(paper)]);
   const title = paper.title ?? paper.fileName;
   const isBook = paper.kind === "epub";
   const total = texts.reduce((n, _, i) => n + block(texts, i).length, 0);
   const whole = Math.min(provider.maxPaperChars, WHOLE_CHARS);
+  const note = recognizedNote(recognized, texts.length, total <= whole ? "paper" : "book");
   if (total <= whole) {
     const context = paperContext(title, texts, whole, focus);
-    return { context: { ...context, kind: isBook ? "book" : "paper" }, texts };
+    return { context: { ...context, text: note + context.text, kind: isBook ? "book" : "paper" }, texts };
   }
   const outline = await outlineOf(paper).catch(() => []);
   const pages = bookWindow(texts, outline, focus);
   const contents = contentsText(outline);
-  const text = `${contents ? `Contents:\n${contents}\n\n` : ""}${pages.map((i) => block(texts, i)).join("\n")}`;
-  const kept = await storeBook(paper.id, title, texts);
+  const text = `${note}${contents ? `Contents:\n${contents}\n\n` : ""}${pages.map((i) => block(texts, i)).join("\n")}`;
+  const kept = await storeBook(paper.id, title, texts, recognized.length);
   return { context: { title, text, pages: texts.length, partial: true, kind: "book", book: kept ? paper.id : null }, texts };
 }

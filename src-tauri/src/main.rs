@@ -10,5 +10,9 @@ fn main() {
     if let Some(code) = sidelight_lib::dictation::serve_if_asked() {
         std::process::exit(code);
     }
+    // Started by Sidelight itself to read the text on scanned pages, at a low priority.
+    if let Some(code) = sidelight_lib::ocr::serve_if_asked() {
+        std::process::exit(code);
+    }
     sidelight_lib::run()
 }

@@ -1,4 +1,5 @@
-import { pdfjs, type PDFDocumentProxy } from "./pdf";
+import { pdfjs, textContentOf, type PDFDocumentProxy } from "./pdf";
+import { onOcr } from "./ocrText";
 import type { Rect } from "./paperData";
 
 /** A box on one page, in fractions of its size. */
@@ -113,6 +114,8 @@ function offsetFraction(str: string, font: string, k: number): number {
 }
 
 const texts = new WeakMap<PDFDocumentProxy, Map<number, Promise<PageText>>>();
+// A scanned page's text changes when it's recognized.
+onOcr((doc, page) => texts.get(doc)?.delete(page));
 
 export function pageText(doc: PDFDocumentProxy, index: number): Promise<PageText> {
   let pages = texts.get(doc);
@@ -127,7 +130,7 @@ export function pageText(doc: PDFDocumentProxy, index: number): Promise<PageText
         pageX: number;
         pageY: number;
       };
-      const content = await page.getTextContent();
+      const content = await textContentOf(doc, index);
       const flip = [1, 0, 0, -1, -pageX, pageY + pageHeight];
       const items: TextItem[] = [];
       for (const item of content.items) {

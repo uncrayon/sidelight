@@ -148,3 +148,66 @@ export const mockDictation = {
     speech.listening = false;
   },
 };
+
+// Text recognition: ?mockai&ocr=installed starts with the models here. Pages are "read" as
+// made-up lines of text laid out like a page.
+const OCR_SIZE = 12_868_541;
+const ocrState = { installed: new URLSearchParams(location.search).get("ocr") === "installed", downloading: null as number | null, partial: 0, cancel: false };
+const WORDS =
+  "The method we describe runs entirely on the reader's own computer. It finds the lines of text first, then reads each line, and keeps the position of every word so that search and selection work as they do in a document that was typeset digitally.".split(
+    " ",
+  );
+
+function fakeLines(page: number) {
+  const lines = [];
+  for (let k = 0; k < 22; k++) {
+    const y = 0.1 + k * 0.036;
+    const words = Array.from({ length: 11 }, (_, i) => WORDS[(page * 7 + k * 11 + i) % WORDS.length]);
+    const total = words.reduce((n, w) => n + w.length + 1, -1);
+    let x = 0.12;
+    const boxes: number[] = [];
+    for (const w of words) {
+      const width = (w.length / total) * 0.76;
+      boxes.push(+x.toFixed(4), +y.toFixed(4), +width.toFixed(4), 0.018);
+      x += width + 0.76 / total;
+    }
+    lines.push({ t: words.join(" "), c: 0.97, b: [0.12, y, 0.76, 0.018] as [number, number, number, number], w: boxes });
+  }
+  return lines;
+}
+
+export const mockOcr = {
+  status: () => ({ installed: ocrState.installed, downloading: ocrState.downloading, partial: ocrState.partial, size: OCR_SIZE }),
+  install(onProgress: (bytes: number) => void): Promise<void> {
+    ocrState.cancel = false;
+    ocrState.downloading = ocrState.partial;
+    return new Promise((resolve, reject) => {
+      const t = setInterval(() => {
+        if (ocrState.cancel) {
+          clearInterval(t);
+          ocrState.partial = ocrState.downloading ?? 0;
+          ocrState.downloading = null;
+          return reject("cancelled");
+        }
+        ocrState.downloading = Math.min(OCR_SIZE, (ocrState.downloading ?? 0) + 1_200_000);
+        onProgress(ocrState.downloading);
+        if (ocrState.downloading >= OCR_SIZE) {
+          clearInterval(t);
+          ocrState.downloading = null;
+          ocrState.partial = 0;
+          ocrState.installed = true;
+          resolve();
+        }
+      }, 150);
+    });
+  },
+  cancelInstall: async () => {
+    ocrState.cancel = true;
+  },
+  remove: async () => {
+    ocrState.installed = false;
+    ocrState.partial = 0;
+  },
+  page: (page: number) => new Promise<ReturnType<typeof fakeLines>>((resolve) => setTimeout(() => resolve(fakeLines(page)), 900)),
+  saved: async () => [] as { page: number; lines: ReturnType<typeof fakeLines> }[],
+};

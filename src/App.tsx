@@ -23,6 +23,7 @@ import { fingerprint } from "./lib/hash";
 import { fetchPaper, findBySource, findPaper, forgetPaper, library, savePaper, type PaperEntry, type PaperSource } from "./lib/library";
 import { forgetPaperDoc, paperDoc } from "./lib/paperData";
 import { closeDocument, coverOf, openDocument, outlineOf, pageLabel } from "./lib/document";
+import { disposeRecognition } from "./lib/ocr";
 import { detectPlatform, inTauri } from "./lib/platform";
 import { findUpdate, type Update } from "./lib/updates";
 
@@ -253,6 +254,7 @@ export default function App() {
     const i = list.findIndex((t) => t.id === id);
     if (i < 0) return;
     paperDoc(id).flush();
+    disposeRecognition(list[i].paper);
     closeDocument(list[i].paper);
     setTabs((ts) => ts.filter((t) => t.id !== id));
     if (activeRef.current === id) setActive((list[i + 1] ?? list[i - 1])?.id ?? null);
@@ -333,7 +335,8 @@ export default function App() {
       return;
     }
     const bench = import.meta.env.VITE_BENCH as string | undefined;
-    const url = bench || new URLSearchParams(location.search).get("open");
+    const ocrProbe = import.meta.env.VITE_OCR as string | undefined;
+    const url = bench || ocrProbe || new URLSearchParams(location.search).get("open");
     if (!url) return;
     devOpened = true;
     const openedAt = performance.now();
@@ -344,6 +347,7 @@ export default function App() {
         return openData({ name: url.split("/").pop() || "paper.pdf", data: new Uint8Array(b), source: { kind: "url", ref: href, url: href } });
       })
       .then(async (id) => {
+        if (ocrProbe) return import("./dev/ocrProbe").then(({ runOcrProbe }) => runOcrProbe(openedAt));
         if (!bench) return;
         const { runBench } = await import("./dev/bench");
         await runBench(openedAt, (scale) => patchView(id, { zoom: { mode: "scale", scale } }));

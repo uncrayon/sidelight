@@ -1,4 +1,5 @@
-import { loadOutline, loadPaper, pageTexts, renderCover, type PDFDocumentProxy } from "./pdf";
+import { loadOutline, loadPaper, nativeTexts, pageTexts, renderCover, type PDFDocumentProxy } from "./pdf";
+import { looksEmpty, ocrPages } from "./ocrText";
 import { PAGE, loadEpub, looksLikeEpub, type EpubBook } from "./epub";
 import { searchPaper, textInArea, type Box, type Hit } from "./geometry";
 import type { ChatTurn } from "./ai";
@@ -50,9 +51,28 @@ export function pageLabel(paper: LoadedPaper, index: number): string {
   return paper.labels?.[index] || String(index + 1);
 }
 
-/** Every page's text, read once. */
+/** Every page's text: a PDF's own, and on its scanned pages the text recognized so far. */
 export function textsOf(paper: LoadedPaper): Promise<string[]> {
   return paper.kind === "pdf" ? pageTexts(paper.doc) : Promise.resolve(paper.book.texts);
+}
+
+/** Every page's own text, without what was recognized: for telling scanned pages apart. */
+export function nativeTextsOf(paper: LoadedPaper): Promise<string[]> {
+  return paper.kind === "pdf" ? nativeTexts(paper.doc) : Promise.resolve(paper.book.texts);
+}
+
+/** The scanned pages whose text has been recognized. */
+export async function recognizedPages(paper: LoadedPaper): Promise<number[]> {
+  if (paper.kind !== "pdf") return [];
+  const done = new Set(ocrPages(paper.doc));
+  return (await scannedPages(paper)).filter((i) => done.has(i));
+}
+
+/** The pages of a PDF that are scans: with no text of their own, or next to none. */
+export async function scannedPages(paper: LoadedPaper): Promise<number[]> {
+  if (paper.kind !== "pdf") return [];
+  const own = await nativeTexts(paper.doc);
+  return own.flatMap((t, i) => (looksEmpty(t) ? [i] : []));
 }
 
 const outlines = new WeakMap<object, Promise<OutlineEntry[]>>();
@@ -314,7 +334,7 @@ export async function areaText(paper: LoadedPaper, index: number, area: Box, pag
   return out;
 }
 
-/** Whether a page has no text of its own: a scan, or a picture-only page. */
+/** Whether a page has no text of its own: a scan, or a picture-only page. Give it the PDF's own texts. */
 export function looksScanned(texts: string[], index: number): boolean {
-  return (texts[index] ?? "").replace(/\s+/g, "").length < 20;
+  return looksEmpty(texts[index] ?? "");
 }

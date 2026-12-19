@@ -33,9 +33,38 @@ flate2 = "1"
 base64 = "0.23"
 cpal = "0.18.2"
 sha2 = "0.11"
+# Text recognition for scanned pages: a pure-Rust runner for the PaddleOCR models.
+rten = "0.28.0"
+rten-tensor = "0.28.0"
+rten-imageproc = "0.28.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+# Text recognition is unusably slow unoptimized: its crates are optimized in debug builds too.
+[profile.dev.package.rten]
+opt-level = 3
+[profile.dev.package.rten-base]
+opt-level = 3
+[profile.dev.package.rten-gemm]
+opt-level = 3
+[profile.dev.package.rten-imageproc]
+opt-level = 3
+[profile.dev.package.rten-onnx]
+opt-level = 3
+[profile.dev.package.rten-parallel]
+opt-level = 3
+[profile.dev.package.rten-shape-inference]
+opt-level = 3
+[profile.dev.package.rten-simd]
+opt-level = 3
+[profile.dev.package.rten-tensor]
+opt-level = 3
+[profile.dev.package.rten-vecmath]
+opt-level = 3
+
 [profile.release]
 codegen-units = 1
 lto = true

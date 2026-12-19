@@ -8,7 +8,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ai, type ChatEvent } from "../lib/ai";
 import { openDocument } from "../lib/document";
 import { documentContext, paperContext } from "../lib/paperText";
-import { chatTurns, looksScanned, picturesOf, textsOf } from "../lib/document";
+import { chatTurns, looksScanned, nativeTextsOf, picturesOf, textsOf } from "../lib/document";
 import type { Quote } from "../lib/paperData";
 
 const log = (...a: unknown[]) => console.warn("[ask]", ...a);
@@ -34,7 +34,7 @@ export async function runAskProbe(url: string, providerId: string | undefined, q
         log(id, "unknown provider");
         continue;
       }
-      const { context, texts } = await documentContext(paper, p, focus);
+      const { context } = await documentContext(paper, p, focus);
       log(id, `paper ${context.text.length} chars, ${context.pages} pages, partial=${context.partial}, kind=${context.kind}, book=${context.book}`);
       const box = (import.meta.env.VITE_ASK_AREA as string | undefined)?.split(",").map(Number);
       const quote: Quote | null = box ? { text: "", page: focus, area: { p: focus, x: box[0], y: box[1], w: box[2], h: box[3] } } : null;
@@ -42,7 +42,7 @@ export async function runAskProbe(url: string, providerId: string | undefined, q
       const questions = [question, import.meta.env.VITE_ASK_Q2 as string | undefined].filter((x): x is string => !!x);
       for (const [n, asked] of questions.entries()) {
         const q = n === 0 ? quote : null;
-        const pages = !q && looksScanned(texts, focus) ? [focus] : [];
+        const pages = !q && looksScanned(await nativeTextsOf(paper), focus) ? [focus] : [];
         const images = await picturesOf(paper, { quote: q, pages });
         const turns = await chatTurns(paper, msgs, images.length);
         turns.push({ role: "user", content: asked, images });
