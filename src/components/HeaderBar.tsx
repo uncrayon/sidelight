@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { Menu, MessageSquare, PanelLeft, SquareDashedMousePointer, ZoomIn, ZoomOut } from "lucide-react";
+import { Menu, MessageSquare, PanelLeft, Ruler, SquareDashedMousePointer, ZoomIn, ZoomOut } from "lucide-react";
 import type { Platform } from "../lib/platform";
+import { RULER_KEYS } from "./ReadingRuler";
 import { WindowControls } from "./WindowControls";
 
 interface Props {
@@ -21,6 +22,8 @@ interface Props {
   onToggleChat: () => void;
   areaMode: boolean;
   onToggleArea: () => void;
+  ruler: boolean;
+  onToggleRuler: () => void;
   menuOpen: boolean;
   onToggleMenu: () => void;
 }
@@ -95,6 +98,15 @@ export function HeaderBar(p: Props) {
               onClick={p.onToggleArea}
             >
               <SquareDashedMousePointer />
+            </button>
+            <button
+              className="sr-btn sr-btn-flat sr-btn-icon"
+              aria-label="Reading ruler"
+              title={`Reading ruler: follows the mouse, or ↑ and ↓ line by line (${RULER_KEYS})`}
+              aria-pressed={p.ruler}
+              onClick={p.onToggleRuler}
+            >
+              <Ruler />
             </button>
             <button
               className="sr-btn sr-btn-flat sr-btn-icon"

@@ -15,6 +15,7 @@ A desktop app for reading research papers and books with an AI beside you, in th
 - Draw a box over an equation, a table, a figure or handwriting (the area button in the header, Ctrl+Shift+A, or Alt-drag) and the model gets a picture of it: ask about it, or have it written out as LaTeX, as a table (**Copy table** pastes into a spreadsheet) or as text. Code blocks in answers have their own **Copy** button.
 - Scanned pages work too: questions about a page with no text send a picture of it, and any drag on such a page draws a box.
 - Recognize the text of a scanned PDF, so it can be searched, selected, highlighted and asked about like any other, by models that can't see pictures too. A bar over the scan offers it; the recognizer ([PP-OCRv5](https://github.com/PaddlePaddle/PaddleOCR) by PaddleOCR, 12.9 MB) is downloaded once, then scans are read as they're opened, on your computer, the page you're on first. Each file is read once. It reads English, Spanish and other Latin-alphabet languages; equations and tables come out piece by piece, so those are better asked about with the page's picture (Claude or Codex). It runs in a process of its own at low priority, on up to six processor cores; a dense page took about 1.5 seconds on a fast desktop processor, and takes a few seconds on a small laptop.
+- Reading ruler (the ruler button in the header, or Ctrl+Shift+L, ⇧⌘L on a Mac): two see-through bars that keep your place, with a few clear lines between them. They follow the mouse over the paper, or move line by line with ↑ and ↓, down one column and then the next, scrolling the page as they go. They cover only the paper, as wide as the column you're reading, and text under them can still be selected and links clicked. Settings has their color (six to pick from, or any other), how transparent they are, and how many lines stay clear (1 to 5).
 - Sidebar (F9) with page thumbnails, the outline, your notes and your flashcards (Ctrl+1 to Ctrl+4).
 - Chat panel (Ctrl+J): ask about the paper and get answers that cite its pages, with Markdown and LaTeX. Page citations jump to the page; web and paper sources open in your browser. Each paper keeps its chat and earlier chats.
 - Long books don't go to the model whole. It gets the table of contents and the chapter you're reading, and is told your page. Claude and Codex can search the rest of the book and read any pages they need, through a small tool server built into Sidelight that can read nothing but that book's text. With an API key, the passages that best match your question are sent along instead.
@@ -93,6 +94,12 @@ The recognizer alone, on grey PGM pictures of pages:
 
 ```bash
 cd src-tauri && SIDELIGHT_OCR_MODELS=/path/to/ocr-models SIDELIGHT_OCR_PAGES=page1.pgm,page2.pgm cargo test --release --lib reads_pages -- --ignored --nocapture
+```
+
+To check the reading ruler, this moves it over a paper in the real app, prints where the bars land and how smooth they are, and closes:
+
+```bash
+VITE_RULER=/dev-files/your.pdf npm run tauri dev
 ```
 
 ## Design
@@ -176,6 +183,7 @@ The version lives in `package.json`; `tauri.conf.json` reads it from there. When
 - `src/lib/docs.ts`, `library.ts`, `paperData.ts`, `cards.ts` — what's saved: the library, each paper's notes and chats, and flashcards with their schedule.
 - `src/lib/ocr.ts`, `ocrText.ts` — recognizing a scan's pages in turn, and laying out the words found as a page's text for search, selection and the chat.
 - `src/lib/geometry.ts`, `links.ts` — where text sits on the page: highlights, search matches and what links point to.
+- `src/lib/ruler.ts` — the reading ruler's settings, and finding a page's columns and lines for it; `src/components/ReadingRuler.tsx` draws and moves it.
 - `src/lib/exporting.ts` — Markdown and Anki exports.
 - `src/lib/updates.ts` — checking for, downloading and installing new versions.
 - `src/components/` — header bar, tabs, library, one `Reader` per open paper (sidebar, viewer, chat), notes, flashcards, review, answers (`Answer.tsx`), the selection toolbar, settings and the update notice.

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, Check, ChevronLeft, Copy, Download, KeyRound, LoaderCircle, Mic, Plus, RefreshCw, ScanText, Server, Terminal, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, ChevronLeft, Copy, Download, KeyRound, LoaderCircle, Mic, Plus, RefreshCw, Ruler, ScanText, Server, Terminal, Trash2 } from "lucide-react";
 import { ai, errorText, type Overview, type Provider } from "../lib/ai";
 import type { Platform } from "../lib/platform";
 import { openExternal } from "./Answer";
@@ -7,6 +7,8 @@ import { WindowControls } from "./WindowControls";
 import { appVersion, canUpdate, findUpdate, type Update } from "../lib/updates";
 import { cancelSpeechDownload, dictation, downloadSpeech, MB, refreshSpeech, removeSpeech, useSpeech } from "../lib/dictation";
 import { DICTATE_KEYS } from "./Dictation";
+import { MAX_RULER_LINES, MIN_RULER_STRENGTH, RULER_COLORS, rulerStyle, setRuler, useRuler } from "../lib/ruler";
+import { RULER_KEYS } from "./ReadingRuler";
 import { cancelOcrDownload, downloadOcr, MB as ocrMB, ocr, refreshOcr, removeOcr, useOcrModel } from "../lib/ocr";
 
 interface Props {
@@ -158,6 +160,9 @@ export function SettingsView({ platform, overview, onChanged, onBack, onUpdate }
               </ul>
             </>
           )}
+
+          <span className="sr-group-label">Reading ruler</span>
+          <RulerSettings />
 
           {dictation.available() && (
             <>
@@ -497,6 +502,121 @@ function AddProvider({ onChanged }: { onChanged: () => Promise<void> }) {
         </button>
       </span>
     </li>
+  );
+}
+
+const SAMPLE = [
+  "Two bars follow you down the page, with a few",
+  "clear lines between them, so your eyes find the",
+  "next line without losing their place. On a paper",
+  "with two columns, the bars are as wide as the",
+  "column you are reading. The words under them can",
+  "still be selected, highlighted and followed when",
+  "they are links, and the bars stay on the paper.",
+];
+const SAMPLE_LINE = 20;
+
+/** How the reading ruler looks, tried out on a few lines of text. */
+function RulerSettings() {
+  const ruler = useRuler();
+  const above = Math.floor((SAMPLE.length - ruler.lines) / 2) - 1;
+  const clear = Math.round((1 - ruler.strength) * 100);
+  const clearest = Math.round((1 - MIN_RULER_STRENGTH) * 100);
+  return (
+    <ul className="sr-list">
+      <li className="sr-row">
+        <span className="sr-row-icon">
+          <Ruler />
+        </span>
+        <span className="sr-row-text">
+          <label htmlFor="sw-ruler">Show the reading ruler</label>
+          <span className="sr-row-subtitle">
+            Two bars that keep your place. They follow the mouse over the paper; ↑ and ↓ move them line by line. {RULER_KEYS} turns
+            them on and off.
+          </span>
+        </span>
+        <input id="sw-ruler" className="sr-switch" type="checkbox" role="switch" checked={ruler.on} onChange={(e) => setRuler({ on: e.target.checked })} />
+      </li>
+      <li className="sr-row">
+        <span className="sr-row-text">
+          <span id="ruler-color">Color</span>
+        </span>
+        <span className="ruler-colors" role="group" aria-labelledby="ruler-color">
+          {RULER_COLORS.map((c) => (
+            <button
+              key={c}
+              className="sr-swatch sr-ruler-swatch"
+              data-color={c}
+              title={c[0].toUpperCase() + c.slice(1)}
+              aria-label={c[0].toUpperCase() + c.slice(1)}
+              aria-pressed={ruler.color === c}
+              onClick={() => setRuler({ color: c })}
+            />
+          ))}
+          <input
+            type="color"
+            className="sr-swatch sr-swatch-custom"
+            title="Your own color"
+            aria-label="Your own color"
+            data-on={ruler.color === "custom" || undefined}
+            value={ruler.custom}
+            onClick={() => setRuler({ color: "custom" })}
+            onChange={(e) => setRuler({ color: "custom", custom: e.target.value })}
+          />
+        </span>
+      </li>
+      <li className="sr-row">
+        <span className="sr-row-text">
+          <label htmlFor="ruler-clear">Transparency</label>
+          <span className="sr-row-subtitle">How much the text shows through the bars</span>
+        </span>
+        <input
+          id="ruler-clear"
+          className="sr-slider"
+          type="range"
+          min={0}
+          max={clearest}
+          step={5}
+          value={clear}
+          aria-valuetext={`${clear}%`}
+          style={{ "--fill": clear / clearest } as React.CSSProperties}
+          onChange={(e) => setRuler({ strength: (100 - Number(e.target.value)) / 100 })}
+        />
+        <span className="sr-slider-value sr-num" aria-hidden>
+          {clear}%
+        </span>
+      </li>
+      <li className="sr-row">
+        <span className="sr-row-text">
+          <label htmlFor="ruler-lines">Clear lines</label>
+          <span className="sr-row-subtitle">Between the bars</span>
+        </span>
+        <select id="ruler-lines" className="sr-btn settings-select" value={ruler.lines} onChange={(e) => setRuler({ lines: Number(e.target.value) })}>
+          {Array.from({ length: MAX_RULER_LINES }, (_, i) => (
+            <option key={i} value={i + 1}>
+              {i + 1}
+            </option>
+          ))}
+        </select>
+      </li>
+      <li className="settings-detail">
+        <p
+          className="sr-ruler-sample"
+          data-color={ruler.color}
+          style={{ ...rulerStyle(ruler), "--ruler-line": `${SAMPLE_LINE}px` } as React.CSSProperties}
+        >
+          {SAMPLE.map((line) => (
+            <span key={line}>
+              {line}
+              <br />
+            </span>
+          ))}
+          {[above, above + 1 + ruler.lines].map((n) => (
+            <span key={n < above + 1 ? "top" : "bottom"} className="sr-ruler-bar" style={{ top: 12 + n * SAMPLE_LINE }} aria-hidden />
+          ))}
+        </p>
+      </li>
+    </ul>
   );
 }
 

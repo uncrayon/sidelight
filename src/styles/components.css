@@ -8,7 +8,7 @@
 /* Button */
 .sr-btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-s); min-height: var(--control-height); min-width: var(--control-height); box-sizing: border-box; padding: 0 10px; border: 0; border-radius: var(--radius-button); font: inherit; font-weight: 700; color: var(--fg); background: var(--selected-bg); cursor: pointer; text-decoration: none; transition: background 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94); }
 .sr-btn:hover { background: var(--active-bg); }
-.sr-btn:focus-visible, .sr-toggle:focus-visible, .sr-swatch:focus-visible, .sr-outline-row:focus-visible, .sr-thumb:focus-visible, .sr-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sr-btn:focus-visible, .sr-toggle:focus-visible, .sr-swatch:focus-visible, .sr-outline-row:focus-visible, .sr-thumb:focus-visible, .sr-switch:focus-visible, .sr-slider:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .sr-btn[disabled] { opacity: var(--disabled-opacity); cursor: default; }
 .sr-btn-flat { background: transparent; }
 .sr-btn-flat:hover { background: var(--hover-bg); }
@@ -201,3 +201,31 @@
 .sr-scanbar .sr-progress { margin-top: var(--space-xs); max-width: 360px; }
 .sr-scanbar-error { color: var(--destructive); }
 .sr-scanbar-actions { flex: none; display: flex; align-items: center; gap: var(--space-xs); }
+
+/* Any color: a color field drawn as a swatch, with a rainbow edge around the color it holds. */
+.sr-swatch-custom { appearance: none; -webkit-appearance: none; box-sizing: border-box; padding: 4px; background: conic-gradient(#f66151, #f8e45c, #8ff0a4, #99c1f1, #dc8add, #f66151); }
+.sr-swatch-custom::-webkit-color-swatch-wrapper { padding: 0; }
+.sr-swatch-custom::-webkit-color-swatch { border: 0; border-radius: var(--radius-pill); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18); }
+.sr-swatch-custom::-moz-color-swatch { border: 0; border-radius: var(--radius-pill); }
+.sr-swatch-custom[data-on] { outline: 2px solid var(--fg); outline-offset: 2px; }
+
+/* Slider: a track filled up to the knob; --fill is how far, from 0 to 1. The value stands beside it. */
+.sr-slider { --at: calc(10px + (100% - 20px) * var(--fill, 0)); appearance: none; -webkit-appearance: none; flex: none; width: 160px; height: 20px; margin: 0; border-radius: var(--radius-pill); background: none; cursor: pointer; }
+.sr-slider::-webkit-slider-runnable-track { height: 8px; border-radius: var(--radius-pill); background: linear-gradient(90deg, var(--accent-bg) var(--at), var(--active-bg) var(--at)); }
+.sr-slider::-moz-range-track { height: 8px; border-radius: var(--radius-pill); background: linear-gradient(90deg, var(--accent-bg) var(--at), var(--active-bg) var(--at)); }
+.sr-slider::-webkit-slider-thumb { -webkit-appearance: none; margin-top: -6px; width: 20px; height: 20px; border: 0; border-radius: var(--radius-pill); background: #ffffff; box-shadow: 0 0 0 1px rgba(0, 0, 6, 0.1), 0 2px 4px rgba(0, 0, 6, 0.2); }
+.sr-slider::-moz-range-thumb { width: 20px; height: 20px; border: 0; border-radius: var(--radius-pill); background: #ffffff; box-shadow: 0 0 0 1px rgba(0, 0, 6, 0.1), 0 2px 4px rgba(0, 0, 6, 0.2); }
+.sr-slider-value { flex: none; min-width: 34px; text-align: right; }
+
+/* Reading ruler: two see-through bars with a few clear lines between them. The color and how
+   much the bars cover are the reader's; the bar's height is one line of the page. */
+.sr-ruler-bar { height: var(--ruler-line, 20px); background: var(--ruler-color); opacity: var(--ruler-strength, 0.6); }
+[data-color="blue"] { --ruler-color: var(--highlight-blue); }
+[data-color="yellow"] { --ruler-color: var(--highlight-yellow); }
+[data-color="green"] { --ruler-color: var(--highlight-green); }
+[data-color="red"] { --ruler-color: var(--highlight-red); }
+[data-color="purple"] { --ruler-color: var(--highlight-purple); }
+[data-color="grey"] { --ruler-color: #9a9996; }
+.sr-ruler-swatch { background: var(--ruler-color); }
+.sr-ruler-sample { position: relative; align-self: flex-start; overflow: hidden; margin: 0; padding: var(--space-m) var(--space-l); border-radius: var(--radius-s); background: var(--page-bg); box-shadow: inset 0 0 0 1px var(--border); color: #1d1d1d; font-family: Charter, "Iowan Old Style", Georgia, "Noto Serif", "DejaVu Serif", serif; font-size: 13px; line-height: 20px; }
+.sr-ruler-sample .sr-ruler-bar { position: absolute; left: 0; right: 0; }

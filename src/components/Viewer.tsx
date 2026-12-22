@@ -7,6 +7,7 @@ import { pageLabel, type LoadedPaper } from "../lib/document";
 import type { PDFDocumentProxy } from "../lib/pdf";
 import { EpubPage } from "./EpubPage";
 import { PageCanvas } from "./PageCanvas";
+import { ReadingRuler } from "./ReadingRuler";
 
 export type Zoom = { mode: "fit-width" } | { mode: "scale"; scale: number };
 
@@ -36,6 +37,8 @@ interface Props {
   hits: Hit[];
   currentHit: number;
   links: LinkHandlers;
+  /** The arrow keys go to the reading ruler, when it's on. */
+  rulerKeys: boolean;
 }
 
 const PAD = 24; // --space-xl around and between pages
@@ -57,6 +60,7 @@ export const Viewer = memo(function Viewer({
   hits,
   currentHit,
   links,
+  rulerKeys,
 }: Props) {
   const [el, setEl] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
@@ -180,6 +184,7 @@ export const Viewer = memo(function Viewer({
 
   return (
     <div className="viewer" ref={setEl} tabIndex={0} onScroll={onScroll} aria-label={paper.kind === "epub" ? "Book" : "Paper"}>
+      {el && width > 0 && <ReadingRuler viewer={el} paper={paper} tops={tops} scale={scale} width={width} keys={rulerKeys} />}
       <div className="viewer-pages">
         {paper.sizes.map((s, i) => {
           const common = {

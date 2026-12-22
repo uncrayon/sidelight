@@ -276,6 +276,38 @@ textarea,
   will-change: transform;
   z-index: 2;
 }
+/* The reading ruler (ReadingRuler.tsx): over the text and its links, under notes and drawn boxes.
+   One set of bars holds still on the screen while the pages scroll, the other scrolls along. */
+.ruler-view {
+  position: sticky;
+  z-index: 3;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+}
+.ruler {
+  position: absolute;
+  overflow: hidden;
+  pointer-events: none;
+}
+.ruler-pages {
+  z-index: 3;
+}
+.ruler[data-glide] {
+  transition:
+    left 0.12s ease-out,
+    width 0.12s ease-out;
+}
+.ruler-window {
+  will-change: transform;
+}
+.ruler-clear {
+  height: var(--ruler-clear);
+}
+.viewer[data-area-mode] .ruler {
+  visibility: hidden;
+}
 /* A box drawn over a page, to ask about what's in it */
 .area-box {
   position: absolute;
@@ -1135,6 +1167,10 @@ body.resizing .reader-center {
 }
 .settings-error {
   color: var(--destructive);
+}
+.ruler-colors {
+  display: flex;
+  gap: var(--space-xs);
 }
 .settings-select {
   max-width: 220px;

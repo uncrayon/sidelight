@@ -24,6 +24,7 @@ import { fetchPaper, findBySource, findPaper, forgetPaper, library, savePaper, t
 import { forgetPaperDoc, paperDoc } from "./lib/paperData";
 import { closeDocument, coverOf, openDocument, outlineOf, pageLabel } from "./lib/document";
 import { disposeRecognition } from "./lib/ocr";
+import { toggleRuler, useRuler } from "./lib/ruler";
 import { detectPlatform, inTauri } from "./lib/platform";
 import { findUpdate, type Update } from "./lib/updates";
 
@@ -76,6 +77,7 @@ export default function App() {
   const [dragging, setDragging] = useState(false);
   const { value: lib } = useDoc(library);
   const { value: cardsDoc } = useDoc(cardsStore);
+  const ruler = useRuler();
 
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
@@ -336,7 +338,8 @@ export default function App() {
     }
     const bench = import.meta.env.VITE_BENCH as string | undefined;
     const ocrProbe = import.meta.env.VITE_OCR as string | undefined;
-    const url = bench || ocrProbe || new URLSearchParams(location.search).get("open");
+    const rulerProbe = import.meta.env.VITE_RULER as string | undefined;
+    const url = bench || ocrProbe || rulerProbe || new URLSearchParams(location.search).get("open");
     if (!url) return;
     devOpened = true;
     const openedAt = performance.now();
@@ -348,6 +351,7 @@ export default function App() {
       })
       .then(async (id) => {
         if (ocrProbe) return import("./dev/ocrProbe").then(({ runOcrProbe }) => runOcrProbe(openedAt));
+        if (rulerProbe) return import("./dev/rulerProbe").then(({ runRulerProbe }) => runRulerProbe());
         if (!bench) return;
         const { runBench } = await import("./dev/bench");
         await runBench(openedAt, (scale) => patchView(id, { zoom: { mode: "scale", scale } }));
@@ -480,6 +484,7 @@ export default function App() {
       if (e.key === "F9") return handled(), setSidebarOpen((o) => !o);
       if (mod && key === "j") return handled(), setChatOpen((o) => !o);
       if (mod && e.shiftKey && key === "a" && activeRef.current) return handled(), setAreaMode((o) => !o);
+      if (mod && e.shiftKey && key === "l") return handled(), toggleRuler();
       if (mod && (e.key === "=" || e.key === "+")) return handled(), zoomStep(1);
       if (mod && e.key === "-") return handled(), zoomStep(-1);
       if (mod && e.key === "0") return handled(), fitWidth();
@@ -521,6 +526,8 @@ export default function App() {
         onToggleChat={() => setChatOpen((o) => !o)}
         areaMode={areaMode}
         onToggleArea={() => setAreaMode((o) => !o)}
+        ruler={ruler.on}
+        onToggleRuler={toggleRuler}
         menuOpen={menuOpen}
         onToggleMenu={() => setMenuOpen((o) => !o)}
       />
@@ -568,6 +575,7 @@ export default function App() {
             onNotice={say}
             areaMode={areaMode && t.id === active}
             onAreaMode={setAreaMode}
+            covered={settingsOpen || menuOpen || !!review || !!removing}
           />
         ))}
         {active === null && (

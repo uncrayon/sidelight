@@ -56,6 +56,8 @@ interface Props {
   /** Drags draw a box to ask about, instead of selecting text. */
   areaMode: boolean;
   onAreaMode: (on: boolean) => void;
+  /** Settings, a review or a question to answer is over the paper. */
+  covered: boolean;
 }
 
 interface Preview {
@@ -435,6 +437,7 @@ export function Reader(p: Props) {
           hits={searchOpen ? hits : EMPTY_HITS}
           currentHit={hitIndex}
           links={links}
+          rulerKeys={active && !p.covered && !editor}
         />
         {back && (
           <div className="back-osd">
