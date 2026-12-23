@@ -21,10 +21,11 @@ import { ankiText, saveExport } from "./lib/exporting";
 import { OPENABLE, pickDocument, readDocumentPath, type PickedFile } from "./lib/files";
 import { fingerprint } from "./lib/hash";
 import { fetchPaper, findBySource, findPaper, forgetPaper, library, savePaper, type PaperEntry, type PaperSource } from "./lib/library";
-import { forgetPaperDoc, paperDoc } from "./lib/paperData";
-import { closeDocument, coverOf, openDocument, outlineOf, pageLabel } from "./lib/document";
+import { forgetPaperDoc, paperDoc, placeHighlights } from "./lib/paperData";
+import { atTextSize, closeDocument, coverOf, openDocument, outlineOf, pageLabel } from "./lib/document";
 import { disposeRecognition } from "./lib/ocr";
 import { toggleRuler, useRuler } from "./lib/ruler";
+import { stepTextSize, textSize } from "./lib/textSize";
 import { detectPlatform, inTauri } from "./lib/platform";
 import { findUpdate, type Update } from "./lib/updates";
 
@@ -131,10 +132,17 @@ export default function App() {
       const entry = findPaper(id);
       const loaded = await openDocument(file.data, file.name, id, (done) => setBusy((b) => (b ? `Laying out pages… ${Math.round(done * 100)}%` : b)));
       const paper = { ...loaded, title: file.title || entry?.title || loaded.title };
-      savePaper({ id, title: paper.title ?? file.name, fileName: file.name, pages: paper.sizes.length, source: file.source, openedAt: Date.now() });
-      const start = Math.min(file.start ?? entry?.lastPage ?? 0, paper.sizes.length - 1);
+      // A book's pages may break elsewhere than last time: a page saved then is as far into it now.
+      const pages = paper.sizes.length;
+      const then = (paper.kind === "epub" && entry?.pages) || pages;
+      const now = (page: number) => Math.min(Math.round((page * pages) / then), pages - 1);
+      if (paper.kind === "epub") await placeHighlights(id, paper.book, then);
+      const moved = entry && then !== pages ? { lastPage: now(entry.lastPage), furthestPage: now(entry.furthestPage) } : {};
+      savePaper({ id, title: paper.title ?? file.name, fileName: file.name, pages, source: file.source, openedAt: Date.now(), ...moved });
+      const start = now(file.start ?? entry?.lastPage ?? 0);
       const view: TabView = { current: start, zoom: { mode: "fit-width" }, scale: 1, jump: start ? { index: start, nonce: Math.random() } : null };
-      setTabs((ts) => [...ts, { id, paper, outline: null, view }]);
+      const shown = paper.kind === "epub" ? ((await atTextSize(paper, textSize())) ?? undefined) : undefined;
+      setTabs((ts) => [...ts, { id, paper, shown, outline: null, view }]);
       setActive(id);
       setLibError(null);
       outlineOf(paper)
@@ -469,7 +477,7 @@ export default function App() {
       if (review || settingsOpen) return;
       if (mod && key === "o") return handled(), void pickAndOpen();
       if (e.key === "F10") return handled(), setMenuOpen((o) => !o);
-      if (mod && e.key === ",") return handled(), setSettingsOpen(true);
+      if (mod && e.key === "," && !e.shiftKey) return handled(), setSettingsOpen(true);
       if (mod && key === "t") return handled(), setActive(null);
       const list = tabsRef.current;
       if (list.length && mod && (e.key === "Tab" || e.key === "PageDown" || e.key === "PageUp")) {
@@ -485,6 +493,10 @@ export default function App() {
       if (mod && key === "j") return handled(), setChatOpen((o) => !o);
       if (mod && e.shiftKey && key === "a" && activeRef.current) return handled(), setAreaMode((o) => !o);
       if (mod && e.shiftKey && key === "l") return handled(), toggleRuler();
+      // Ctrl+Shift+> and <, as in word processors; by place, as other layouts have other signs there.
+      const isBook = list.find((t) => t.id === activeRef.current)?.paper.kind === "epub";
+      if (isBook && mod && e.shiftKey && (e.key === ">" || e.code === "Period")) return handled(), stepTextSize(1);
+      if (isBook && mod && e.shiftKey && (e.key === "<" || e.code === "Comma")) return handled(), stepTextSize(-1);
       if (mod && (e.key === "=" || e.key === "+")) return handled(), zoomStep(1);
       if (mod && e.key === "-") return handled(), zoomStep(-1);
       if (mod && e.key === "0") return handled(), fitWidth();
@@ -513,6 +525,7 @@ export default function App() {
         title={title}
         subtitle={activeTab?.paper.title ? activeTab.paper.fileName : null}
         hasPaper={!!activeTab}
+        isBook={activeTab?.paper.kind === "epub"}
         pageLabel={activeTab ? pageLabel(activeTab.paper, activeTab.view.current) : ""}
         pageCount={activeTab?.paper.sizes.length ?? 0}
         onPageEntry={onPageEntry}

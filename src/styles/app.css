@@ -103,6 +103,19 @@ textarea,
   font-variant-numeric: tabular-nums;
 }
 
+/* A book's text size: the header's button and its popover */
+.text-size {
+  position: relative;
+  display: inline-flex;
+}
+.text-size-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  z-index: 20;
+  transform: translateX(-50%);
+}
+
 /* Popover menu */
 .menu {
   position: absolute;
@@ -461,6 +474,7 @@ textarea,
 }
 .ep-clip {
   position: absolute;
+  box-sizing: content-box;
   overflow: hidden;
 }
 .ep-flow {
@@ -475,6 +489,8 @@ textarea,
   pointer-events: none;
 }
 .ep-root {
+  /* The paper is white in both themes. */
+  color-scheme: light;
   font-family: Charter, "Iowan Old Style", Georgia, "Noto Serif", "DejaVu Serif", serif;
   font-size: 17px;
   font-weight: 400;
@@ -497,8 +513,8 @@ textarea,
 .ep-root img,
 .ep-root svg {
   max-width: 100%;
-  /* The text area's height (epub.ts: PAGE), so a picture fits on one page. */
-  max-height: 672px;
+  /* The text area's height (epub.ts: pageElement), so a picture fits on one page. */
+  max-height: var(--ep-h);
   height: auto;
   object-fit: contain;
   break-inside: avoid;
@@ -522,6 +538,13 @@ textarea,
 .ep-root table {
   max-width: 100%;
   border-collapse: collapse;
+}
+/* Tables wider than a page (epub.ts: fitWide), and those that smaller text isn't enough for */
+.ep-root .ep-fit :is(td, th) {
+  min-width: 0 !important;
+}
+.ep-root .ep-tight :is(td, th, td *, th *) {
+  overflow-wrap: anywhere !important;
 }
 .ep-root a[data-link],
 .ep-root a[data-url] {
@@ -1399,6 +1422,11 @@ body.resizing .reader-center {
   font: inherit;
   font-size: 13px;
   cursor: pointer;
+}
+
+.resizing {
+  padding: 8px 14px;
+  font-size: 13px;
 }
 
 /* A link's preview: the reference it points to, or its address */

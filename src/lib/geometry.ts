@@ -13,7 +13,7 @@ export interface Box {
 // --- Selected text -------------------------------------------------------------------------
 
 /** Joins the many small boxes of a selection into one per line. */
-function mergeLines(rects: DOMRect[]): DOMRect[] {
+export function mergeLines(rects: DOMRect[]): DOMRect[] {
   const lines: DOMRect[] = [];
   for (const r of [...rects].sort((a, b) => a.top - b.top || a.left - b.left)) {
     const line = lines.find((l) => {
@@ -163,6 +163,8 @@ export function pageText(doc: PDFDocumentProxy, index: number): Promise<PageText
 export interface Hit {
   page: number;
   boxes: Box[];
+  /** In a book shown at another text size, the numbered page it's on; `page` is the one shown. */
+  numbered?: number;
 }
 
 /** Lower case, without accents, ligatures split: "cafe" finds "Café", "fi" finds "ﬁ". */

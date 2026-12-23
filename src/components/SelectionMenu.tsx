@@ -13,7 +13,11 @@ const COLOR_NAMES: Record<HighlightColor, string> = { yellow: "Yellow", green: "
 
 interface Props {
   viewer: HTMLElement | null;
+  /** With their boxes on the pages shown. */
   highlights: Highlight[];
+  /** The numbered page for a place on a shown one: a book at another text size shows other pages. */
+  numberOf: (index: number, y: number) => number;
+  /** `rects` are on the pages shown, `page` is the numbered one. */
   onHighlight: (color: HighlightColor, sel: { text: string; page: number; rects: Rect[] }, withNote: boolean) => void;
   onAsk: (q: Quote) => void;
   onCards: (q: Quote, note: string) => void;
@@ -26,7 +30,7 @@ interface Props {
  * The small toolbar over the paper: over selected text it highlights, notes, asks or copies;
  * over a highlight (or its note pin) it changes, notes or removes it.
  */
-export function SelectionMenu({ viewer, highlights, onHighlight, onAsk, onCards, onRecolor, onNote, onDelete }: Props) {
+export function SelectionMenu({ viewer, highlights, numberOf, onHighlight, onAsk, onCards, onRecolor, onNote, onDelete }: Props) {
   const [shown, setShown] = useState<Shown | null>(null);
   const [copied, setCopied] = useState(false);
   const menu = useRef<HTMLSpanElement>(null);
@@ -60,8 +64,9 @@ export function SelectionMenu({ viewer, highlights, onHighlight, onAsk, onCards,
       if (text.length < 2) return false;
       const rects = rangeRects(range, viewer);
       const r = range.getBoundingClientRect();
+      const page = numberOf(Number(start.dataset.page) - 1, rects[0] ? rects[0].y + rects[0].h / 2 : 0);
       setCopied(false);
-      setShown({ kind: "selection", text, page: Number(start.dataset.page) - 1, rects, ...at(r.left + r.width / 2, r.top) });
+      setShown({ kind: "selection", text, page, rects, ...at(r.left + r.width / 2, r.top) });
       return true;
     };
 
@@ -120,7 +125,7 @@ export function SelectionMenu({ viewer, highlights, onHighlight, onAsk, onCards,
       window.removeEventListener("pointerdown", down, true);
       document.removeEventListener("selectionchange", collapse);
     };
-  }, [viewer]);
+  }, [viewer, numberOf]);
 
   if (!shown) return null;
 

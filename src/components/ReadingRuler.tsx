@@ -1,9 +1,9 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import type { LoadedPaper } from "../lib/document";
+import type { EpubPaper, LoadedPaper } from "../lib/document";
 import { onOcr } from "../lib/ocrText";
-import { NO_LINES, knownLines, pageLines, pitchAt, rulerStyle, stripAt, stripOf, useRuler, type PageLines, type Strip } from "../lib/ruler";
+import { isMac } from "../lib/platform";
+import { NO_LINES, knownLines, lineSpacing, measureLines, pageLines, rulerStyle, stripAt, stripOf, useRuler, type PageLines, type Strip } from "../lib/ruler";
 
-const isMac = typeof navigator !== "undefined" && /Mac OS X|Macintosh/.test(navigator.userAgent);
 export const RULER_KEYS = isMac ? "⇧⌘L" : "Ctrl+Shift+L";
 
 interface Props {
@@ -24,9 +24,8 @@ interface Place {
   y: number;
   /** Where the pointer is across the page; it picks the column. */
   x: number;
-  /** Set by the keys: the column they're in and its line spacing. The pointer's are looked up. */
+  /** Set by the keys: the column they're in. The pointer's is looked up. */
   strip: Strip | null;
-  pitch: number;
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -36,7 +35,7 @@ const OWN_KEYS = "input, textarea, select, [contenteditable], [role=menu], [role
 /**
  * Two bars over the paper with a few clear lines between them, to keep the reader's place. They
  * follow the pointer, or go line by line with the arrow keys, and stay where they are when the
- * pointer leaves the paper. They never take a click: text, links and highlights work under them.
+ * pointer leaves the paper. They keep one size through the whole document. They never take a click: text, links and highlights work under them.
  *
  * There are two sets of bars, one shown at a time. While the pointer leads, the ones in
  * `.ruler-view` hold still on the screen as the pages scroll under them; otherwise the ones in
@@ -54,9 +53,15 @@ export const ReadingRuler = memo(function ReadingRuler({ viewer, paper, tops, sc
   /** Where the pointer was at the last key press: a nudge doesn't take the ruler back. */
   const parked = useRef<{ x: number; y: number } | null>(null);
   const strip = useRef<{ page: number; col: number; at: number }>({ page: -1, col: 0, at: 0 });
+  /** The first clear line's first letter, kept while only the text size changes: the line it's in changes. */
+  const carried = useRef<{ at: Place; first: ReturnType<EpubPaper["book"]["charAt"]> } | null>(null);
+  /** How far the viewer was scrolled, before a text size changed how long it is. */
+  const scrolled = useRef(viewer.scrollTop);
 
   const api = useMemo(() => {
     let frame = 0;
+    /** The document whose lines were measured, whether or not it had any. */
+    let measured: LoadedPaper | null = null;
     const now = { paper, tops, scale, prefs };
 
     const pageBox = (i: number) => {
@@ -85,6 +90,12 @@ export const ReadingRuler = memo(function ReadingRuler({ viewer, paper, tops, sc
       return NO_LINES;
     };
 
+    /** A line of the document's ordinary text, as a fraction of a page's height. */
+    const lineOn = (page: number) => {
+      const { height } = now.paper.sizes[page];
+      return (lineSpacing(now.paper) ?? NO_LINES.pitch * height) / height;
+    };
+
     /** Puts the ruler where the pointer is. False when that isn't on a page. */
     const follow = (): boolean => {
       const p = pointer.current;
@@ -98,7 +109,7 @@ export const ReadingRuler = memo(function ReadingRuler({ viewer, paper, tops, sc
       const b = pageBox(page);
       const x = (vx + viewer.scrollLeft - b.left) / b.w;
       if (x < 0 || x > 1) return false;
-      place.current = { page, x, y: clamp((y - b.top) / b.h, 0, 1), strip: null, pitch: 0 };
+      place.current = { page, x, y: clamp((y - b.top) / b.h, 0, 1), strip: null };
       return true;
     };
 
@@ -112,11 +123,26 @@ export const ReadingRuler = memo(function ReadingRuler({ viewer, paper, tops, sc
         still.hidden = moving.hidden = true;
         return;
       }
+      if (!lineSpacing(now.paper)) {
+        // The size comes first, so the bars show up at the one they keep. A scan has none until
+        // some of its text is recognized.
+        const wanted = now.paper;
+        const first = measured !== wanted;
+        const done = () => {
+          measured = wanted;
+          if (first || lineSpacing(wanted)) schedule();
+        };
+        measureLines(wanted, at.page, viewer).then(done, done);
+        if (first) {
+          still.hidden = moving.hidden = true;
+          return;
+        }
+      }
       const lines = linesOf(at.page);
       if (now.paper.kind === "pdf") for (const near of [at.page + 1, at.page - 1]) if (now.paper.sizes[near]) linesOf(near);
       const s = at.strip ?? stripAt(lines, at.x, at.y);
       const b = pageBox(at.page);
-      const line = (at.strip ? at.pitch : pitchAt(lines, s.col, at.y)) * b.h;
+      const line = lineOn(at.page) * b.h;
       const clear = line * now.prefs.lines;
 
       const onView = led.current === "pointer";
@@ -159,15 +185,16 @@ export const ReadingRuler = memo(function ReadingRuler({ viewer, paper, tops, sc
     /** Puts line `i` of a page at the top of the clear part. */
     const toLine = (page: number, lines: PageLines, i: number) => {
       const l = lines.lines[i];
-      const top = l.y - Math.max(0, l.pitch - l.h) / 2;
-      place.current = { page, x: l.x, y: top + (l.pitch * now.prefs.lines) / 2, strip: stripOf(lines, l.col), pitch: l.pitch };
+      const line = lineOn(page);
+      const top = l.y - Math.max(0, line - l.h) / 2;
+      place.current = { page, x: l.x, y: top + (line * now.prefs.lines) / 2, strip: stripOf(lines, l.col) };
     };
 
-    const inView = () => {
+    const inView = (scrollTop = viewer.scrollTop) => {
       const at = place.current;
       if (!at) return false;
       const b = pageBox(at.page);
-      const y = b.top + at.y * b.h - viewer.scrollTop;
+      const y = b.top + at.y * b.h - scrollTop;
       return y > 0 && y < viewer.clientHeight;
     };
 
@@ -178,10 +205,11 @@ export const ReadingRuler = memo(function ReadingRuler({ viewer, paper, tops, sc
       const b = pageBox(page);
       const f = clamp((y - b.top) / b.h, 0, 1);
       const lines = await pageLines(now.paper, page, viewer).catch(() => NO_LINES);
+      await measureLines(now.paper, page, viewer).catch(() => {});
       const i = lines.lines.findIndex((l) => l.y >= f);
       led.current = "page";
       if (i >= 0) toLine(page, lines, i);
-      else place.current = { page, x: 0, y: f, strip: null, pitch: 0 };
+      else place.current = { page, x: 0, y: f, strip: null };
     };
 
     /** Scrolls just enough to keep the ruler in the middle of the view. */
@@ -221,7 +249,7 @@ export const ReadingRuler = memo(function ReadingRuler({ viewer, paper, tops, sc
       const lines = await pageLines(now.paper, at.page, viewer).catch(() => NO_LINES);
       led.current = "page";
       const s = at.strip ?? stripAt(lines, at.x, at.y);
-      const pitch = at.strip ? at.pitch : pitchAt(lines, s.col, at.y);
+      const pitch = lineOn(at.page);
       const top = at.y - (pitch * now.prefs.lines) / 2;
       // The line at the top of the clear part, among those of the column being read.
       let i = -1;
@@ -242,10 +270,10 @@ export const ReadingRuler = memo(function ReadingRuler({ viewer, paper, tops, sc
         // A scan that isn't recognized is read line by line all the same; one picture among
         // pages of text is passed over.
         const picture = now.paper.kind === "epub" || !!next?.lines.length;
-        if (!lines.lines.length && y > 0 && y < 1 && !(next && picture)) place.current = { ...at, y, strip: s, pitch };
+        if (!lines.lines.length && y > 0 && y < 1 && !(next && picture)) place.current = { ...at, y, strip: s };
         else if (!next) return;
         else if (next.lines.length) toLine(page, next, d > 0 ? 0 : next.lines.length - 1);
-        else place.current = { page, x: at.x, y: d > 0 ? next.pitch * 4 : 1 - next.pitch * 4, strip: null, pitch: 0 };
+        else place.current = { page, x: at.x, y: d > 0 ? lineOn(page) * 4 : 1 - lineOn(page) * 4, strip: null };
       }
       reveal();
       schedule();
@@ -253,10 +281,12 @@ export const ReadingRuler = memo(function ReadingRuler({ viewer, paper, tops, sc
 
     return {
       now,
+      lineOn,
       schedule,
       step,
       settle,
       inView,
+      reveal,
       follow,
       stop: () => {
         cancelAnimationFrame(frame);
@@ -268,10 +298,27 @@ export const ReadingRuler = memo(function ReadingRuler({ viewer, paper, tops, sc
   }, [viewer]);
 
   useLayoutEffect(() => {
-    // Another number of lines keeps the first one where it was.
     const at = place.current;
-    if (at?.strip) at.y += (at.pitch * (prefs.lines - api.now.prefs.lines)) / 2;
+    const was = api.now.paper;
+    const lines = api.now.prefs.lines;
+    if (at && was !== paper && was.kind === "epub" && paper.kind === "epub" && was.book !== paper.book) {
+      // The book's text changed size: go to where the first clear line is now.
+      const half = (p: EpubPaper) => (p.book.pitch * lines) / 2 / p.sizes[0].height;
+      const first = carried.current?.at === at ? carried.current.first : was.book.charAt(at.page, at.y - half(was) + was.book.pitch / 2 / was.sizes[0].height);
+      const spot = first ? paper.book.spotOf(first) : { index: 0, y: 0 };
+      const seen = led.current === "page" && api.inView(scrolled.current);
+      place.current = { page: spot.index, x: 0.5, y: spot.y + half(paper), strip: at.strip };
+      carried.current = { at: place.current, first };
+      // The viewer goes to its own place after this; the ruler's line stays in view all the same.
+      if (seen)
+        queueMicrotask(() => {
+          api.reveal();
+          api.schedule();
+        });
+    }
     Object.assign(api.now, { paper, tops, scale, prefs });
+    // Another number of lines keeps the first one where it was.
+    if (place.current?.strip) place.current.y += (api.lineOn(place.current.page) * (prefs.lines - lines)) / 2;
     api.schedule();
   }, [api, paper, tops, scale, width, prefs]);
 
@@ -307,7 +354,10 @@ export const ReadingRuler = memo(function ReadingRuler({ viewer, paper, tops, sc
       led.current = "page";
       api.schedule();
     };
-    const scroll = () => led.current === "pointer" && api.schedule();
+    const scroll = () => {
+      scrolled.current = viewer.scrollTop;
+      if (led.current === "pointer") api.schedule();
+    };
     viewer.addEventListener("pointermove", move, { passive: true });
     viewer.addEventListener("pointerdown", move, { passive: true });
     viewer.addEventListener("pointerleave", leave);

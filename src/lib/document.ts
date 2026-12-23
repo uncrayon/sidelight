@@ -44,6 +44,12 @@ export async function openDocument(data: Uint8Array, fileName: string, id: strin
   return { ...(await loadPaper(data, fileName)), id };
 }
 
+/** A book with its pages laid out at another text size; null when `cancelled` says so first. */
+export async function atTextSize(paper: EpubPaper, size: number, cancelled?: () => boolean): Promise<EpubPaper | null> {
+  const book = await paper.book.resize(size, cancelled);
+  return book && { ...paper, book, sizes: Array.from({ length: book.pages }, () => ({ width: PAGE.width, height: PAGE.height })) };
+}
+
 /** "book" or "paper", for the words around it. */
 export const nounOf = (p: LoadedPaper) => (p.kind === "epub" ? "book" : "paper");
 
@@ -134,14 +140,14 @@ export function closeDocument(paper: LoadedPaper) {
 /** Lower case, without accents, ligatures split: "cafe" finds "Café", "fi" finds "ﬁ". */
 const fold = (s: string) => s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
 
-const foldedPages = new WeakMap<EpubBook, { folded: string; from: number[] }[]>();
+const foldedPages = new WeakMap<string[], { folded: string; from: number[] }[]>();
 
 /** A page's text folded for search, with each folded character's place in the page's text. */
-function foldedPage(book: EpubBook, i: number) {
-  let pages = foldedPages.get(book);
-  if (!pages) foldedPages.set(book, (pages = []));
+function foldedPage(texts: string[], i: number) {
+  let pages = foldedPages.get(texts);
+  if (!pages) foldedPages.set(texts, (pages = []));
   if (pages[i]) return pages[i];
-  const text = book.texts[i];
+  const text = texts[i];
   const out: string[] = [];
   const from: number[] = [];
   let space = false;
@@ -159,7 +165,7 @@ function foldedPage(book: EpubBook, i: number) {
   return (pages[i] = { folded: out.join(""), from });
 }
 
-/** Finds `query` on every page, in order; see searchPaper. */
+/** Finds `query` on every page, in order; see searchPaper. A book's matches are on the pages it shows. */
 export async function searchDocument(paper: LoadedPaper, query: string, onHits: (hits: Hit[], done: boolean) => void, cancelled: () => boolean) {
   if (paper.kind === "pdf") return searchPaper(paper.doc, query, onHits, cancelled);
   const q = fold(query).replace(/\s+/g, " ").trim();
@@ -169,9 +175,9 @@ export async function searchDocument(paper: LoadedPaper, query: string, onHits: 
   let since = performance.now();
   for (let i = 0; i < book.texts.length; i++) {
     if (cancelled()) return;
-    const { folded, from } = foldedPage(book, i);
+    const { folded, from } = foldedPage(book.texts, i);
     for (let at = folded.indexOf(q); at >= 0; at = folded.indexOf(q, at + q.length)) {
-      hits.push({ page: i, boxes: book.boxes(i, from[at], from[at + q.length - 1] + 1) });
+      hits.push({ ...book.find(i, from[at], from[at + q.length - 1] + 1), numbered: i });
     }
     // Let the page respond now and then, showing the hits so far.
     if (performance.now() - since > 12) {

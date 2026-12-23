@@ -1,4 +1,5 @@
 import { DocStore, deleteDoc, newId } from "./docs";
+import type { EpubBook } from "./epub";
 
 /** A passage of the paper, as quoted in the chat. */
 export interface Quote {
@@ -83,6 +84,8 @@ export interface PaperDoc {
   chatId: string;
   chat: StoredMsg[];
   pastChats: PastChat[];
+  /** The page breaks a book's highlights were last placed on (`EpubBook.layout`). */
+  layout?: string;
 }
 
 const MAX_PAST_CHATS = 30;
@@ -99,6 +102,7 @@ function fix(raw: unknown): PaperDoc {
     chatId: typeof r.chatId === "string" ? r.chatId : newId(),
     chat: list(r.chat),
     pastChats: list(r.pastChats),
+    ...(typeof r.layout === "string" ? { layout: r.layout } : {}),
   };
 }
 
@@ -118,6 +122,25 @@ export function forgetPaperDoc(id: string) {
   stores.get(id)?.dispose();
   stores.delete(id);
   return deleteDoc(`paper-${id}`);
+}
+
+/**
+ * A book's pages can break elsewhere than when it was highlighted: with another computer's fonts,
+ * or a newer Sidelight. Its highlights go where their text is now.
+ */
+export async function placeHighlights(id: string, book: Pick<EpubBook, "layout" | "relocate">, pagesThen: number) {
+  const store = paperDoc(id);
+  await store.loaded;
+  const { highlights, layout } = store.get().value;
+  if (!highlights.length || layout === book.layout) return;
+  store.update((d) => ({
+    ...d,
+    layout: book.layout,
+    highlights: d.highlights.map((h) => {
+      const rects = book.relocate(h.text, h.rects, pagesThen);
+      return rects?.length ? { ...h, page: rects[0].p, rects } : h;
+    }),
+  }));
 }
 
 /** Notes of papers that aren't open, for exports. */

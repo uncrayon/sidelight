@@ -167,10 +167,11 @@ export function AreaSelect({ viewer, paper, mode, onModeChange, onAsk, onAskNow,
   const y = below ? Math.max(bottom + 8, v.top + 8) : Math.max(top - 8, v.top + 52);
 
   // An EPUB's text is already text: an area with no picture in it is asked about as a passage.
+  const number = paper.kind === "epub" ? paper.book.numberOf(index, box.y + box.h / 2) : index;
   const quote: Quote | null = found && {
     text: found.text,
-    page: index,
-    ...(paper.kind === "pdf" ? { area: box } : found.image ? { area: box, image: found.image } : {}),
+    page: number,
+    ...(paper.kind === "pdf" ? { area: box } : found.image ? { area: { ...box, p: number }, image: found.image } : {}),
   };
   const blind = textOnly(provider) && !!quote?.area;
   const nothing = (paper.kind === "epub" && found && !found.text && !found.image) || (blind && found && !found.text.trim());

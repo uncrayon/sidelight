@@ -77,8 +77,6 @@ export const rulerStyle = (p: RulerPrefs) =>
 export interface PageLine extends Box {
   /** Its column, or -1 when it runs across them. */
   col: number;
-  /** From one line's top to the next around here: an abstract is often set tighter than the text. */
-  pitch: number;
 }
 
 export interface PageLines {
@@ -88,6 +86,8 @@ export interface PageLines {
   columns: { x: number; w: number }[];
   /** From one line's top to the next in most of the page, as a fraction of its height. */
   pitch: number;
+  /** How many of its lines agree on that. */
+  sure: number;
 }
 
 type Piece = { x: number; y: number; w: number; h: number };
@@ -283,7 +283,7 @@ export function arrange(boxes: Piece[], width: number, height: number, oneColumn
     const own = joins ? -1 : col;
     // Skip page numbers and a figure's labels: short, no bigger than the text, and with no line
     // of it next to them.
-    if (l.w >= wide * 0.3 || l.h > tall * 1.25 || nearest((c) => c === own) < Math.max(pitch, l.h * 1.2) * 1.8) kept.push({ ...l, col: own, pitch });
+    if (l.w >= wide * 0.3 || l.h > tall * 1.25 || nearest((c) => c === own) < Math.max(pitch, l.h * 1.2) * 1.8) kept.push({ ...l, col: own });
   }
 
   // The rows of a tall equation overlap: take the ones that start together as one.
@@ -296,17 +296,6 @@ export function arrange(boxes: Piece[], width: number, height: number, oneColumn
     return true;
   });
 
-  // Where a few lines in a row agree on another spacing, that's theirs.
-  for (const col of new Set(kept.map((l) => l.col))) {
-    const own = kept.filter((l) => l.col === col);
-    own.forEach((l, i) => {
-      const around = own.slice(Math.max(0, i - 3), i + 4);
-      const gaps = around.slice(1).map((n, k) => n.y - around[k].y);
-      const local = usual(gaps.filter((d) => d > pitch * 0.6 && d < pitch * 1.6));
-      if (gaps.filter((d) => Math.abs(d - local) < local * 0.03).length >= 3) l.pitch = local;
-    });
-  }
-
   // Down each column in turn, stopping at every line that crosses them.
   const across = kept.filter((l) => l.col < 0).map((l) => l.y + l.h / 2);
   const band = (l: PageLine) => across.filter((y) => y < l.y + l.h / 2).length;
@@ -315,15 +304,16 @@ export function arrange(boxes: Piece[], width: number, height: number, oneColumn
 
   const share = (p: number) => Math.min(Math.max(p / height, 0.006), 0.08);
   return {
-    lines: order.map(({ l }) => ({ x: l.x / width, y: l.y / height, w: l.w / width, h: l.h / height, col: l.col, pitch: share(l.pitch) })),
+    lines: order.map(({ l }) => ({ x: l.x / width, y: l.y / height, w: l.w / width, h: l.h / height, col: l.col })),
     columns: columns.map((c) => ({ x: c.x / width, w: c.w / width })),
     pitch: share(pitch),
+    sure: steps.filter((d) => Math.abs(d - pitch) < pitch * 0.03).length,
   };
 }
 
 /** A line of 14 points on a Letter page: for pages without text, such as a scan not read yet. */
 const DEFAULT_PITCH = 0.0177;
-export const NO_LINES: PageLines = { lines: [], columns: [], pitch: DEFAULT_PITCH };
+export const NO_LINES: PageLines = { lines: [], columns: [], pitch: DEFAULT_PITCH, sure: 0 };
 
 const found = new WeakMap<object, Map<number, PageLines>>();
 const loading = new WeakMap<object, Map<number, Promise<PageLines>>>();
@@ -406,14 +396,6 @@ export function stripOf(page: PageLines, col: number): Strip {
   return { col, x, w: Math.min(1, c.x + c.w + pad) - x };
 }
 
-/** The line spacing around a height in a column. */
-export function pitchAt(page: PageLines, col: number, y: number): number {
-  let best: PageLine | null = null;
-  const off = (l: PageLine) => Math.abs(l.y + l.h / 2 - y);
-  for (const l of page.lines) if ((col < 0 || l.col === col) && (!best || off(l) < off(best))) best = l;
-  return best && off(best) < page.pitch * 3 ? best.pitch : page.pitch;
-}
-
 /** What to cover with the pointer at (x, y): its column, or the page at a title or a wide figure. */
 export function stripAt(page: PageLines, x: number, y: number): Strip {
   if (!page.columns.length) return ALL;
@@ -432,4 +414,45 @@ export function stripAt(page: PageLines, x: number, y: number): Strip {
     if (before && x > (before.x + before.w + c.x) / 2) col = i;
   });
   return stripOf(page, col);
+}
+
+// --- How tall a line is -----------------------------------------------------------------------
+
+/**
+ * The ruler keeps one size through a document, so it's measured in lines of its ordinary text:
+ * sized by the lines under it, it would jump at every list, abstract and block of code.
+ */
+const spacings = new WeakMap<object, number>();
+const measuring = new WeakMap<object, Promise<void>>();
+const SAMPLE = 8;
+onOcr((doc) => measuring.delete(doc));
+
+/** The document's line spacing, in pixels at scale 1; undefined until `measureLines` is done. */
+export const lineSpacing = (paper: LoadedPaper): number | undefined => (paper.kind === "epub" ? paper.book.pitch : spacings.get(paper.doc));
+
+/** Finds a PDF's line spacing from pages spread through it, or from page `near` when those have no text. */
+export function measureLines(paper: LoadedPaper, near: number, viewer: HTMLElement): Promise<void> {
+  if (paper.kind === "epub" || spacings.has(paper.doc)) return Promise.resolve();
+  let got = measuring.get(paper.doc);
+  if (!got) {
+    const n = paper.sizes.length;
+    const spread = [...new Set(Array.from({ length: Math.min(SAMPLE, n) }, (_, i) => Math.floor(((i + 0.5) * n) / Math.min(SAMPLE, n))))];
+    const read = async (pages: number[]) => {
+      const seen = await Promise.all(pages.map(async (p) => ({ p, lines: await pageLines(paper, p, viewer).catch(() => NO_LINES) })));
+      return seen.filter((s) => s.lines.sure > 0).map(({ p, lines }) => ({ pitch: lines.pitch * paper.sizes[p].height, sure: lines.sure }));
+    };
+    got = (async () => {
+      let pages = await read(spread);
+      if (!pages.length) pages = await read([near]);
+      let best = 0;
+      let votes = 0;
+      for (const a of pages) {
+        const n = pages.reduce((sum, b) => sum + (Math.abs(b.pitch - a.pitch) < a.pitch * 0.03 ? b.sure : 0), 0);
+        if (n > votes) [best, votes] = [a.pitch, n];
+      }
+      if (best && !spacings.has(paper.doc)) spacings.set(paper.doc, best);
+    })();
+    measuring.set(paper.doc, got);
+  }
+  return got;
 }

@@ -84,9 +84,7 @@ export async function runRulerProbe() {
     const still = bars();
     log("scrolling, ruler on:", await run(180, () => (viewer.scrollTop += 12)));
     const after = bars();
-    // The clear part may be taller or shorter after, for the lines there; its middle stays.
-    const middle = (b: ReturnType<typeof bars>) => (b ? (b.from + b.to) / 2 : NaN);
-    log("held still while scrolling:", Math.abs(middle(still) - middle(after)) < 0.5 ? "yes" : `no, ${middle(still)} then ${middle(after)}`);
+    log("held still, at the same size, while scrolling:", still && after && Math.abs(still.from - after.from) < 0.5 && Math.abs(still.to - after.to) < 0.5 ? "yes" : `no, ${JSON.stringify(still)} then ${JSON.stringify(after)}`);
     setRuler({ on: false });
     viewer.scrollTop = 0;
     await wait(600);

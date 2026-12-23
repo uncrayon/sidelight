@@ -1,5 +1,6 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { pageElement, type EpubBook } from "../lib/epub";
+import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { flushSync } from "react-dom";
+import { onTheme, pageElement, themeNow, type EpubBook } from "../lib/epub";
 import type { PageLink } from "../lib/links";
 import type { LinkHandlers } from "./Viewer";
 
@@ -31,6 +32,7 @@ export const EpubPage = memo(function EpubPage({ book, index, scale, width, heig
   const ref = useRef<HTMLDivElement>(null);
   const sheet = useRef<HTMLElement | null>(null);
   const [near, setNear] = useState(false);
+  const theme = useSyncExternalStore(onTheme, themeNow);
 
   useEffect(() => {
     const el = ref.current;
@@ -40,11 +42,22 @@ export const EpubPage = memo(function EpubPage({ book, index, scale, width, heig
     return () => nearby.disconnect();
   }, [root]);
 
+  // At another text size other pages come into view: fill those before the screen is drawn, as the
+  // observer above only tells after it. The viewer has scrolled by the time this runs.
+  useLayoutEffect(() => {
+    if (kind !== "page") return;
+    queueMicrotask(() => {
+      const page = ref.current?.getBoundingClientRect();
+      const view = root?.getBoundingClientRect();
+      if (page && view && page.bottom > view.top && page.top < view.bottom) flushSync(() => setNear(true));
+    });
+  }, [book, root, kind]);
+
   // A page near the view holds its chapter; one far away holds nothing.
   useLayoutEffect(() => {
     const host = ref.current;
     if (!host || !near) return;
-    const page = pageElement();
+    const page = pageElement(book.size);
     book.fill(page.flow, index);
     page.sheet.style.transform = `scale(${Number(host.dataset.scale) || 1})`;
     host.prepend(page.sheet);
@@ -53,7 +66,7 @@ export const EpubPage = memo(function EpubPage({ book, index, scale, width, heig
       page.sheet.remove();
       sheet.current = null;
     };
-  }, [near, book, index]);
+  }, [near, book, index, theme]);
 
   useLayoutEffect(() => {
     if (ref.current) ref.current.dataset.scale = String(scale);

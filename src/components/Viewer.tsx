@@ -4,6 +4,7 @@ import type { Box, Hit } from "../lib/geometry";
 import { pageLinks, type PageLink } from "../lib/links";
 import type { Highlight } from "../lib/paperData";
 import { pageLabel, type LoadedPaper } from "../lib/document";
+import type { EpubBook } from "../lib/epub";
 import type { PDFDocumentProxy } from "../lib/pdf";
 import { EpubPage } from "./EpubPage";
 import { PageCanvas } from "./PageCanvas";
@@ -15,6 +16,8 @@ export type Zoom = { mode: "fit-width" } | { mode: "scale"; scale: number };
 export interface Jump {
   index: number;
   y?: number | null;
+  /** The page is one the viewer shows, rather than a numbered page of a book (see EpubBook). */
+  shown?: boolean;
   nonce: number;
 }
 
@@ -25,10 +28,12 @@ export interface LinkHandlers {
 }
 
 interface Props {
+  /** A book here is the one laid out at the reader's text size. */
   paper: LoadedPaper;
   zoom: Zoom;
   jump: Jump | null;
   onScale: (scale: number) => void;
+  /** The page being read; in a book, the numbered one. */
   onPageChange: (index: number) => void;
   onZoomStep: (direction: 1 | -1) => void;
   /** The scrolling element, for the selection toolbar. */
@@ -97,7 +102,7 @@ export const Viewer = memo(function Viewer({
   }, [paper, scale]);
 
   // Where the reader is, as a page and a fraction of it, so zooming keeps the same spot in view.
-  const anchor = useRef({ index: 0, frac: -1 });
+  const anchor = useRef({ index: 0, frac: -1, top: 0 });
   const lastPage = useRef(-1);
 
   const pageAt = (y: number) => {
@@ -113,12 +118,14 @@ export const Viewer = memo(function Viewer({
 
   const remember = (top: number) => {
     const index = pageAt(top);
-    anchor.current = { index, frac: (top - tops[index]) / (paper.sizes[index].height * scale) };
+    anchor.current = { index, frac: (top - tops[index]) / (paper.sizes[index].height * scale), top };
   };
 
   const onScroll = () => {
     if (!el || !width) return;
-    const index = pageAt(el.scrollTop + el.clientHeight * 0.4);
+    const y = el.scrollTop + el.clientHeight * 0.4;
+    const at = pageAt(y);
+    const index = paper.kind === "epub" ? paper.book.numberOf(at, (y - tops[at]) / (paper.sizes[at].height * scale)) : at;
     remember(el.scrollTop);
     if (index !== lastPage.current) {
       lastPage.current = index;
@@ -133,14 +140,39 @@ export const Viewer = memo(function Viewer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scale, el]);
 
+  // A book laid out at another text size keeps the line at the top of the view where it is. While
+  // the reader tries sizes without scrolling, that's always the same line.
+  const laid = useRef(paper);
+  const held = useRef<{ at: ReturnType<EpubBook["charAt"]>; off: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const was = laid.current;
+    laid.current = paper;
+    if (!el || !width || was === paper || was.kind !== "epub" || paper.kind !== "epub" || was.book === paper.book) return;
+    // Where the view was: the new pages may be fewer, which already scrolled it.
+    const { index, frac, top } = anchor.current;
+    if (!held.current || Math.abs(held.current.top - top) > 1) {
+      const at = was.book.charAt(index, frac);
+      const spot = at && was.book.spotOf(at);
+      // How far under the edge the line is: more than a page's margin is a gap that won't be there.
+      held.current = { at, off: spot && spot.index === index ? Math.min(spot.y - frac, 0.08) : 0.03, top: 0 };
+    }
+    const { at, off } = held.current;
+    const to = at ? paper.book.spotOf(at) : paper.book.show(was.book.numberOf(index, frac));
+    el.scrollTop = tops[to.index] + (to.y - off) * paper.sizes[to.index].height * scale;
+    held.current.top = el.scrollTop;
+    remember(el.scrollTop);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paper, el, width]);
+
   // A jump waits until the viewer has a size, since where pages sit depends on the zoom.
   const applied = useRef<number | null>(null);
   useLayoutEffect(() => {
     if (!el || !jump || !width || applied.current === jump.nonce) return;
     applied.current = jump.nonce;
-    const height = paper.sizes[jump.index].height * scale;
-    const target = jump.y == null ? tops[jump.index] - PAD / 2 : tops[jump.index] + jump.y * height - el.clientHeight / 3;
-    el.scrollTop = Math.max(0, target);
+    const { index, y } = paper.kind === "epub" && !jump.shown ? paper.book.show(jump.index, jump.y) : { index: jump.index, y: jump.y ?? 0 };
+    // A numbered page of a book can start partway down one that's shown.
+    const top = tops[index] + y * paper.sizes[index].height * scale;
+    el.scrollTop = Math.max(0, jump.y != null ? top - el.clientHeight / 3 : y < 0.1 ? tops[index] - PAD / 2 : top - PAD);
     remember(el.scrollTop);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jump, el, width]);
@@ -158,7 +190,7 @@ export const Viewer = memo(function Viewer({
 
   useEffect(() => {
     el?.focus({ preventScroll: true });
-  }, [el, paper]);
+  }, [el, paper.id]);
 
   const marksByPage = useMemo(() => {
     const m = new Map<number, { h: Highlight; box: Box; i: number }[]>();

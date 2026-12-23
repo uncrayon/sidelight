@@ -8,7 +8,8 @@ import { textAt, textUnder, type Hit } from "../lib/geometry";
 import { findPaper, looksLikeLink, recordPage } from "../lib/library";
 import { resolveDest, type PageLink, type Target } from "../lib/links";
 import { paperDoc, resumeChat, startNewChat, type Highlight, type HighlightColor, type Quote, type Rect, type SavedAnswer } from "../lib/paperData";
-import { nounOf, pageLabel, searchDocument, type LoadedPaper, type OutlineEntry } from "../lib/document";
+import { atTextSize, nounOf, pageLabel, searchDocument, type LoadedPaper, type OutlineEntry } from "../lib/document";
+import { useTextSize } from "../lib/textSize";
 import { hostOf, openExternal } from "./Answer";
 import { CardEditor, type EditorRequest } from "./CardEditor";
 import { CardsView } from "./CardsView";
@@ -32,6 +33,8 @@ export interface TabView {
 export interface Tab {
   id: string;
   paper: LoadedPaper;
+  /** A book as it opened, at the reader's text size. */
+  shown?: LoadedPaper;
   outline: OutlineEntry[] | null;
   view: TabView;
 }
@@ -85,7 +88,35 @@ export function Reader(p: Props) {
   const [editingNote, setEditingNote] = useState<string | null>(null);
   const [editor, setEditor] = useState<EditorRequest | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
-  const [back, setBack] = useState<{ top: number; scale: number; page: number } | null>(null);
+  const [back, setBack] = useState<{ top: number; scale: number; page: number; shown: LoadedPaper } | null>(null);
+
+  // A book is shown at the reader's text size, in pages of its own. Everything kept about it, the
+  // outline and the chat go by the numbered pages of `tab.paper`; `shown` carries places over.
+  const size = useTextSize();
+  const [shown, setShown] = useState<LoadedPaper>(tab.shown ?? tab.paper);
+  const [resizing, setResizing] = useState(false);
+  useEffect(() => {
+    const { paper } = tab;
+    // `tab` itself changes with every scroll, which mustn't start this over.
+    if (paper.kind !== "epub" || shown.kind !== "epub" || !active || shown.book.size === size) return;
+    let cancelled = false;
+    const wait = setTimeout(async () => {
+      const slow = setTimeout(() => !cancelled && setResizing(true), 300);
+      const got = await atTextSize(paper, size, () => cancelled).catch(() => null);
+      clearTimeout(slow);
+      if (cancelled) return;
+      setResizing(false);
+      if (got) setShown(got);
+    }, 60);
+    return () => {
+      cancelled = true;
+      clearTimeout(wait);
+      setResizing(false);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab.paper, shown, size, active]);
+  const book = shown.kind === "epub" ? shown.book : null;
+  const numberOf = useCallback((index: number, y: number) => (book ? book.numberOf(index, y) : index), [book]);
 
   const currentRef = useRef(tab.view.current);
   currentRef.current = tab.view.current;
@@ -112,16 +143,21 @@ export function Reader(p: Props) {
 
   const addHighlight = useCallback(
     (color: HighlightColor, sel: { text: string; page: number; rects: Rect[] }, withNote: boolean) => {
-      if (!sel.rects.length) return;
+      const rects = book ? book.toNumbered(sel.rects) : sel.rects;
+      if (!rects.length) return;
       const now = Date.now();
-      const h: Highlight = { id: newId(), page: sel.rects[0].p, color, text: sel.text, rects: sel.rects, note: "", createdAt: now, updatedAt: now };
+      const h: Highlight = { id: newId(), page: rects[0].p, color, text: sel.text, rects, note: "", createdAt: now, updatedAt: now };
       store.update((d) => ({ ...d, highlights: [...d.highlights, h] }));
       if (withNote) {
         setEditingNote(h.id);
         p.onSidebarView("notes");
       }
     },
-    [store, p],
+    [store, p, book],
+  );
+  const shownHighlights = useMemo(
+    () => (book && book.size !== 1 ? doc.highlights.map((h) => ({ ...h, rects: book.toShown(h.rects) })) : doc.highlights),
+    [doc.highlights, book],
   );
 
   const changeHighlight = useCallback(
@@ -200,24 +236,28 @@ export function Reader(p: Props) {
       const h = list[i];
       if (!h) return;
       setHitIndex(i);
-      jumpTo(h.page, h.boxes[0]?.y ?? null);
+      onView(tab.id, { jump: { index: h.page, y: h.boxes[0]?.y ?? null, shown: true, nonce: Math.random() } });
     },
-    [jumpTo],
+    [onView, tab.id],
   );
+  const searched = useRef("");
 
   useEffect(() => {
     if (!searchOpen || !query.trim()) {
       setHits(EMPTY_HITS);
       setHitIndex(-1);
       setSearchDone(true);
+      searched.current = "";
       return;
     }
     let cancelled = false;
-    let first = true;
+    // The same search at another text size only moves the marks.
+    let first = searched.current !== query;
+    searched.current = query;
     setSearchDone(false);
     const t = setTimeout(() => {
       searchDocument(
-        tab.paper,
+        shown,
         query,
         (found, done) => {
           if (cancelled) return;
@@ -225,7 +265,7 @@ export function Reader(p: Props) {
           setSearchDone(done);
           // Go to the first match from the page being read, as soon as it's found.
           if (first && found.length) {
-            const i = found.findIndex((h) => h.page >= currentRef.current);
+            const i = found.findIndex((h) => (h.numbered ?? h.page) >= currentRef.current);
             if (i >= 0 || done) {
               first = false;
               showHit(found, Math.max(0, i));
@@ -240,7 +280,7 @@ export function Reader(p: Props) {
       cancelled = true;
       clearTimeout(t);
     };
-  }, [searchOpen, query, tab.paper, showHit]);
+  }, [searchOpen, query, shown, showHit]);
 
   const step = (d: 1 | -1) => hits.length && showHit(hits, (hitIndex + d + hits.length) % hits.length);
 
@@ -291,18 +331,18 @@ export function Reader(p: Props) {
         const paper = tab.paper;
         const target = paper.kind === "epub" ? paper.book.target(String(link.dest ?? "")) : await resolveDest(paper.doc, link.dest);
         if (!target || !viewerEl) return;
-        setBack({ top: viewerEl.scrollTop, scale: tab.view.scale, page: currentRef.current });
+        setBack({ top: viewerEl.scrollTop, scale: tab.view.scale, page: currentRef.current, shown });
         jumpTo(target.page, target.y);
       },
     };
-  }, [tab.paper, viewerEl, tab.view.scale, jumpTo]);
+  }, [tab.paper, viewerEl, tab.view.scale, jumpTo, shown]);
 
   const goBack = useCallback(() => {
     if (!back || !viewerEl) return;
-    if (Math.abs(back.scale - tab.view.scale) < 1e-6) viewerEl.scrollTop = back.top;
+    if (back.shown === shown && Math.abs(back.scale - tab.view.scale) < 1e-6) viewerEl.scrollTop = back.top;
     else jumpTo(back.page);
     setBack(null);
-  }, [back, viewerEl, tab.view.scale, jumpTo]);
+  }, [back, viewerEl, tab.view.scale, jumpTo, shown]);
 
   useEffect(() => {
     if (!back) return;
@@ -426,20 +466,28 @@ export function Reader(p: Props) {
         )}
         <ScanBar paper={tab.paper} recognition={recognition} />
         <Viewer
-          paper={tab.paper}
+          paper={shown}
           zoom={tab.view.zoom}
           jump={tab.view.jump}
           onScale={onScale}
           onPageChange={onPageChange}
           onZoomStep={p.onZoomStep}
           onViewerElement={setViewerEl}
-          highlights={doc.highlights}
+          highlights={shownHighlights}
           hits={searchOpen ? hits : EMPTY_HITS}
           currentHit={hitIndex}
           links={links}
           rulerKeys={active && !p.covered && !editor}
         />
-        {back && (
+        {resizing && (
+          <div className="back-osd" role="status">
+            <span className="sr-osd resizing">
+              <LoaderCircle className="sr-icon spin" />
+              Changing the text size…
+            </span>
+          </div>
+        )}
+        {back && !resizing && (
           <div className="back-osd">
             <button className="sr-osd back-button" onClick={goBack} title="Back (Alt+←)">
               <ArrowLeft className="sr-icon" />
@@ -455,7 +503,8 @@ export function Reader(p: Props) {
       {active && (
         <SelectionMenu
           viewer={viewerEl}
-          highlights={doc.highlights}
+          highlights={shownHighlights}
+          numberOf={numberOf}
           onHighlight={addHighlight}
           onAsk={askAbout}
           onCards={cardsFromPassage}
@@ -467,7 +516,7 @@ export function Reader(p: Props) {
           onDelete={deleteHighlight}
         />
       )}
-      {active && <AreaSelect viewer={viewerEl} paper={tab.paper} mode={p.areaMode} onModeChange={p.onAreaMode} onAsk={askAbout} onAskNow={askNow} provider={provider} />}
+      {active && <AreaSelect viewer={viewerEl} paper={shown} mode={p.areaMode} onModeChange={p.onAreaMode} onAsk={askAbout} onAskNow={askNow} provider={provider} />}
 
       {p.chatOpen && <PaneResizer pane="chat" />}
       {p.chatOpen &&

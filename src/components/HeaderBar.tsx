@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Menu, MessageSquare, PanelLeft, Ruler, SquareDashedMousePointer, ZoomIn, ZoomOut } from "lucide-react";
 import type { Platform } from "../lib/platform";
 import { RULER_KEYS } from "./ReadingRuler";
+import { TextSize } from "./TextSize";
 import { WindowControls } from "./WindowControls";
 
 interface Props {
@@ -9,6 +10,8 @@ interface Props {
   title: string;
   subtitle: string | null;
   hasPaper: boolean;
+  /** An EPUB is open: its text can be set larger or smaller. */
+  isBook: boolean;
   pageLabel: string;
   pageCount: number;
   onPageEntry: (text: string) => void;
@@ -90,6 +93,7 @@ export function HeaderBar(p: Props) {
             <button className="sr-btn sr-btn-flat sr-btn-icon" aria-label="Zoom in" title="Zoom in (Ctrl++)" onClick={p.onZoomIn}>
               <ZoomIn />
             </button>
+            {p.isBook && <TextSize />}
             <button
               className="sr-btn sr-btn-flat sr-btn-icon"
               aria-label="Ask about an area"

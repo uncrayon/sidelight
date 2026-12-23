@@ -12,3 +12,6 @@ export function detectPlatform(): Platform {
 }
 
 export const inTauri = isTauri;
+
+/** For showing shortcuts the way this system writes them. */
+export const isMac = typeof navigator !== "undefined" && /Mac OS X|Macintosh/.test(navigator.userAgent);
