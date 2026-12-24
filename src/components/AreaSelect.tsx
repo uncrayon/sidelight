@@ -4,6 +4,7 @@ import { Check, Copy, FileText, ImageOff, MessageSquare, Sigma, Table, X } from 
 import { modelName, textOnly, type Provider } from "../lib/ai";
 import { areaImage, areaText, type LoadedPaper } from "../lib/document";
 import type { Quote, Rect } from "../lib/paperData";
+import type { PdfSelectionController } from "../lib/pdfSelection";
 
 /** What the area menu's buttons ask the model; the chat shows `label`. */
 export const AREA_ASKS = {
@@ -34,6 +35,8 @@ interface Drawn {
 
 interface Props {
   viewer: HTMLElement | null;
+  /** A PDF's selected text, which a box replaces. */
+  selection: PdfSelectionController | null;
   paper: LoadedPaper;
   /** Plain drags draw boxes, not only Alt-drags and drags on pages with no text. */
   mode: boolean;
@@ -52,7 +55,7 @@ const textless = (page: HTMLElement) => page.hasAttribute("data-textless");
  * equations, tables, figures and handwriting read as they look. On scanned pages any drag draws
  * one; elsewhere Alt-drag, or the header's area button.
  */
-export function AreaSelect({ viewer, paper, mode, onModeChange, onAsk, onAskNow, provider }: Props) {
+export function AreaSelect({ viewer, selection, paper, mode, onModeChange, onAsk, onAskNow, provider }: Props) {
   const [drawn, setDrawn] = useState<Drawn | null>(null);
   const [drawing, setDrawing] = useState(false);
   const [found, setFound] = useState<{ text: string; image: string | null } | null>(null);
@@ -79,6 +82,7 @@ export function AreaSelect({ viewer, paper, mode, onModeChange, onAsk, onAskNow,
       if (!modeRef.current && !e.altKey && (!textless(page) || target.closest(".page-link, .page-pin"))) return;
       e.preventDefault();
       e.stopPropagation();
+      selection?.clear();
       getSelection()?.removeAllRanges();
       const b = page.getBoundingClientRect();
       const index = Number(page.dataset.page) - 1;
@@ -118,7 +122,7 @@ export function AreaSelect({ viewer, paper, mode, onModeChange, onAsk, onAskNow,
     };
     viewer.addEventListener("pointerdown", down, true);
     return () => viewer.removeEventListener("pointerdown", down, true);
-  }, [viewer, paper]);
+  }, [viewer, selection, paper]);
 
   // Keep the menu by its box while the pages scroll or resize; Escape or a click elsewhere closes it.
   useEffect(() => {

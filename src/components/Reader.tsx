@@ -17,6 +17,7 @@ import { ChatPanel } from "./ChatPanel";
 import { NotesView } from "./NotesView";
 import { PaneResizer } from "./PaneResizer";
 import { SelectionMenu } from "./SelectionMenu";
+import { usePdfSelection } from "../lib/pdfSelection";
 import { AreaSelect, type AreaAsk } from "./AreaSelect";
 import { ScanBar } from "./ScanBar";
 import { recognitionOf, setActiveRecognition } from "../lib/ocr";
@@ -85,6 +86,7 @@ export function Reader(p: Props) {
 
   const [quote, setQuote] = useState<Quote | null>(null);
   const [viewerEl, setViewerEl] = useState<HTMLDivElement | null>(null);
+  const selection = usePdfSelection(viewerEl, tab.paper, active);
   const [editingNote, setEditingNote] = useState<string | null>(null);
   const [editor, setEditor] = useState<EditorRequest | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -473,6 +475,7 @@ export function Reader(p: Props) {
           onPageChange={onPageChange}
           onZoomStep={p.onZoomStep}
           onViewerElement={setViewerEl}
+          selection={selection}
           highlights={shownHighlights}
           hits={searchOpen ? hits : EMPTY_HITS}
           currentHit={hitIndex}
@@ -503,6 +506,7 @@ export function Reader(p: Props) {
       {active && (
         <SelectionMenu
           viewer={viewerEl}
+          selection={selection}
           highlights={shownHighlights}
           numberOf={numberOf}
           onHighlight={addHighlight}
@@ -516,7 +520,7 @@ export function Reader(p: Props) {
           onDelete={deleteHighlight}
         />
       )}
-      {active && <AreaSelect viewer={viewerEl} paper={shown} mode={p.areaMode} onModeChange={p.onAreaMode} onAsk={askAbout} onAskNow={askNow} provider={provider} />}
+      {active && <AreaSelect viewer={viewerEl} selection={selection} paper={shown} mode={p.areaMode} onModeChange={p.onAreaMode} onAsk={askAbout} onAskNow={askNow} provider={provider} />}
 
       {p.chatOpen && <PaneResizer pane="chat" />}
       {p.chatOpen &&

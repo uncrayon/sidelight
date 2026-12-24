@@ -97,9 +97,49 @@ function notAfter(before, find) {
   };
 }
 
+/**
+ * Two changes to textglide, so that it tells a page's columns apart in every engine:
+ *
+ * - It measures a line with the browser's stand-in font, whose line height adds 11% in Chrome and up
+ *   to 43% in WebKitGTK, and its limits grow with it. The span around the text is one font size
+ *   tall everywhere.
+ * - It takes the space between two columns for one only from about 10.4pt on, and LaTeX's article
+ *   class leaves 10pt on Letter paper. The limit becomes about 8pt, still well over the space
+ *   between words.
+ *
+ * Without them such pages were read straight across, both columns mixed.
+ */
+function textglideColumns(): Plugin {
+  const limit = "Math.max(medianEm * 1.05, 0.012)";
+  const changes: Record<string, [from: string, to: string][]> = {
+    "domMeasure.js": [
+      ["const box = rangeBox.width > 0 && rangeBox.height > 0 ?", "const box = data !== element.textContent && rangeBox.width > 0 && rangeBox.height > 0 ?"],
+    ],
+    "layout.js": [
+      ["Math.max(medianEm * 1.35, 0.016)", limit],
+      ["Math.max(medianEm * 1.4, 0.016)", limit],
+      // Letters this far apart have a space between them: as before, now that lines measure less.
+      ["Math.max(medianEm * 0.1, em * 0.11)", "Math.max(medianEm * 0.112, em * 0.125)"],
+    ],
+  };
+  return {
+    name: "textglide-columns",
+    transform(code, id) {
+      const file = /\/textglide\/dist\/(\w+\.js)/.exec(id.replaceAll("\\", "/"))?.[1];
+      for (const [from, to] of changes[file ?? ""] ?? []) {
+        if (code.split(from).length !== 2) this.error(`textglide's ${file} changed: see if it still needs textglideColumns`);
+        code = code.replace(from, to);
+      }
+      return code;
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig(() => ({
-  plugins: [react(), pdfjsAssets(), noLookbehind()],
+  plugins: [react(), pdfjsAssets(), noLookbehind(), textglideColumns()],
+  // Not bundled ahead in development, so that textglideColumns sees its files.
+  optimizeDeps: { exclude: ["textglide"] },
   build: {
     // Macs show the app in the system's WebKit, as old as the macOS (Safari 15 on Catalina).
     target: ["safari15", "chrome111", "firefox114"],

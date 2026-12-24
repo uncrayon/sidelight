@@ -6,6 +6,7 @@ import type { Highlight } from "../lib/paperData";
 import { pageLabel, type LoadedPaper } from "../lib/document";
 import type { EpubBook } from "../lib/epub";
 import type { PDFDocumentProxy } from "../lib/pdf";
+import { highlightPath, type PdfSelectionController } from "../lib/pdfSelection";
 import { EpubPage } from "./EpubPage";
 import { PageCanvas } from "./PageCanvas";
 import { ReadingRuler } from "./ReadingRuler";
@@ -38,6 +39,8 @@ interface Props {
   onZoomStep: (direction: 1 | -1) => void;
   /** The scrolling element, for the selection toolbar. */
   onViewerElement?: (el: HTMLDivElement | null) => void;
+  /** Selects a PDF's text. */
+  selection: PdfSelectionController | null;
   highlights: Highlight[];
   hits: Hit[];
   currentHit: number;
@@ -50,6 +53,12 @@ const PAD = 24; // --space-xl around and between pages
 export const MIN_SCALE = 0.25;
 export const MAX_SCALE = 4;
 
+/** A highlight's part on one page. */
+interface Mark {
+  h: Highlight;
+  boxes: Box[];
+}
+
 const place = (b: Box) => ({ left: `${b.x * 100}%`, top: `${b.y * 100}%`, width: `${b.w * 100}%`, height: `${b.h * 100}%` });
 
 /** All pages in one scrolling column, like Ubuntu's Document Viewer. Pages render only near the view. */
@@ -61,6 +70,7 @@ export const Viewer = memo(function Viewer({
   onPageChange,
   onZoomStep,
   onViewerElement,
+  selection,
   highlights,
   hits,
   currentHit,
@@ -193,13 +203,13 @@ export const Viewer = memo(function Viewer({
   }, [el, paper.id]);
 
   const marksByPage = useMemo(() => {
-    const m = new Map<number, { h: Highlight; box: Box; i: number }[]>();
+    const m = new Map<number, Mark[]>();
     for (const h of highlights) {
-      h.rects.forEach((r, i) => {
-        const list = m.get(r.p) ?? [];
-        list.push({ h, box: r, i });
-        m.set(r.p, list);
-      });
+      for (const p of new Set(h.rects.map((r) => r.p))) {
+        const list = m.get(p) ?? [];
+        list.push({ h, boxes: h.rects.filter((r) => r.p === p) });
+        m.set(p, list);
+      }
     }
     return m;
   }, [highlights]);
@@ -233,6 +243,8 @@ export const Viewer = memo(function Viewer({
                 doc={paper.kind === "pdf" ? paper.doc : null}
                 index={i}
                 near={near}
+                width={s.width * scale}
+                height={s.height * scale}
                 marks={marksByPage.get(i)}
                 hits={hitsByPage.get(i)}
                 currentHit={currentHit}
@@ -240,7 +252,7 @@ export const Viewer = memo(function Viewer({
               />
             ),
           };
-          return paper.kind === "pdf" ? <PageCanvas key={i} doc={paper.doc} {...common} /> : <EpubPage key={i} book={paper.book} links={links} {...common} />;
+          return paper.kind === "pdf" ? <PageCanvas key={i} doc={paper.doc} selection={selection} {...common} /> : <EpubPage key={i} book={paper.book} links={links} {...common} />;
         })}
       </div>
     </div>
@@ -251,6 +263,8 @@ const PageOverlay = memo(function PageOverlay({
   doc,
   index,
   near,
+  width,
+  height,
   marks,
   hits,
   currentHit,
@@ -260,17 +274,26 @@ const PageOverlay = memo(function PageOverlay({
   doc: PDFDocumentProxy | null;
   index: number;
   near: boolean;
-  marks?: { h: Highlight; box: Box; i: number }[];
+  width: number;
+  height: number;
+  marks?: Mark[];
   hits?: { boxes: Box[]; n: number }[];
   currentHit: number;
   links: LinkHandlers;
 }) {
-  const pins = marks?.filter((m) => m.h.note.trim() && m.i === m.h.rects.findIndex((r) => r.p === index));
+  const pins = marks?.filter((m) => m.h.note.trim());
+  const paths = useMemo(() => (near && marks ? marks.map((m) => highlightPath(m.boxes, width, height)) : []), [near, marks, width, height]);
   return (
     <>
       {marks?.length || hits?.length ? (
         <div className="page-marks" aria-hidden>
-          {marks?.map((m) => <div key={`${m.h.id}-${m.i}`} className={`page-hl sr-hl-${m.h.color}`} style={place(m.box)} />)}
+          {near && marks && (
+            <svg viewBox={`0 0 ${width} ${height}`}>
+              {marks.map((m, i) => (
+                <path key={m.h.id} className="page-hl" data-highlight={m.h.id} d={paths[i]} fillRule="evenodd" style={{ fill: `var(--highlight-${m.h.color})` }} />
+              ))}
+            </svg>
+          )}
           {hits?.flatMap((hit) =>
             hit.boxes.map((b, j) => <div key={`${hit.n}-${j}`} className="page-hit" data-current={hit.n === currentHit || undefined} style={place(b)} />),
           )}
@@ -280,7 +303,7 @@ const PageOverlay = memo(function PageOverlay({
       {pins && pins.length > 0 && (
         <div className="page-pins">
           {pins.map((m) => (
-            <button key={m.h.id} className="sr-pin page-pin" data-highlight={m.h.id} style={{ top: `${m.box.y * 100}%` }} title={m.h.note} aria-label="Note">
+            <button key={m.h.id} className="sr-pin page-pin" data-highlight={m.h.id} style={{ top: `${m.boxes[0].y * 100}%` }} title={m.h.note} aria-label="Note">
               <StickyNote className="sr-icon" />
             </button>
           ))}

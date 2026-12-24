@@ -6,6 +6,7 @@ import "@fontsource/ubuntu-sans/700.css";
 import "@fontsource/ubuntu-sans/800.css";
 import "@fontsource/ubuntu-sans-mono/400.css";
 import "pdfjs-dist/web/pdf_viewer.css";
+import "textglide/styles.css";
 import "./styles/tokens.css";
 import "./styles/components.css";
 import "./styles/app.css";

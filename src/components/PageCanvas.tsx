@@ -1,7 +1,8 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { RenderTask } from "pdfjs-dist/types/src/display/api";
+import type { RenderTask, TextContent } from "pdfjs-dist/types/src/display/api";
 import { pdfjs, textContentOf, type PDFDocumentProxy } from "../lib/pdf";
 import { onOcr } from "../lib/ocrText";
+import type { PdfSelectionController } from "../lib/pdfSelection";
 import { forgetDrawn, keepDrawn, schedule, type Ticket } from "../lib/renderQueue";
 
 interface Props {
@@ -18,6 +19,15 @@ interface Props {
   label: string;
   /** Drawn over the page: highlights, search matches, links. Told whether the page is near the view. */
   overlay?: (near: boolean) => ReactNode;
+  /** Selects the text of pages; thumbnails have none. */
+  selection?: PdfSelectionController | null;
+}
+
+/** A page's text layer and what it was made from. */
+interface PageText {
+  container: HTMLDivElement;
+  divs: HTMLElement[];
+  content: TextContent;
 }
 
 /**
@@ -42,8 +52,8 @@ function release(canvas: HTMLCanvasElement) {
   }
 }
 
-/** One PDF page drawn on a canvas, with pdf.js's invisible text layer on top for selection. */
-export const PageCanvas = memo(function PageCanvas({ doc, index, scale, width, height, root, kind, className, label, overlay }: Props) {
+/** One PDF page drawn on a canvas, with pdf.js's invisible text layer on top for selection (see pdfSelection.ts). */
+export const PageCanvas = memo(function PageCanvas({ doc, index, scale, width, height, root, kind, className, label, overlay, selection }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -52,6 +62,7 @@ export const PageCanvas = memo(function PageCanvas({ doc, index, scale, width, h
   const visibleRef = useRef(false);
   const ticket = useRef<Ticket | null>(null);
   const textLayer = useRef<HTMLDivElement | null>(null);
+  const [text, setText] = useState<PageText | null>(null);
   nearRef.current = near;
   visibleRef.current = visible;
 
@@ -113,6 +124,7 @@ export const PageCanvas = memo(function PageCanvas({ doc, index, scale, width, h
           if (c) release(c);
           textLayer.current?.remove();
           textLayer.current = null;
+          setText(null);
           delete host.dataset.state;
           setDrawnScale(null);
         });
@@ -140,6 +152,7 @@ export const PageCanvas = memo(function PageCanvas({ doc, index, scale, width, h
       if (d !== doc || page !== index) return;
       textLayer.current?.remove();
       textLayer.current = null;
+      setText(null);
       setTextVersion((v) => v + 1);
     });
   }, [doc, index, kind]);
@@ -158,8 +171,10 @@ export const PageCanvas = memo(function PageCanvas({ doc, index, scale, width, h
         if (cancelled) return;
         const container = document.createElement("div");
         container.className = "textLayer";
+        const content = await textContentOf(doc, index);
+        if (cancelled) return;
         layer = new pdfjs.TextLayer({
-          textContentSource: await textContentOf(doc, index),
+          textContentSource: content,
           container,
           viewport: page.getViewport({ scale: Number(host.style.getPropertyValue("--scale-factor")) || 1 }),
         });
@@ -167,6 +182,7 @@ export const PageCanvas = memo(function PageCanvas({ doc, index, scale, width, h
         if (cancelled) return;
         host.append(container);
         textLayer.current = container;
+        setText({ container, divs: layer.textDivs, content });
         // A scan: drags over it draw a box to ask about (AreaSelect).
         host.toggleAttribute("data-textless", !container.textContent?.trim());
       } catch (err) {
@@ -186,6 +202,15 @@ export const PageCanvas = memo(function PageCanvas({ doc, index, scale, width, h
       layer?.cancel();
     };
   }, [visible, hasDrawing, root, doc, index, kind, textVersion]);
+
+  // Selection measures the letters on the page, and again on a new drawing of it.
+  useEffect(() => {
+    const host = ref.current;
+    if (!selection || !host || !text || !hasDrawing) return;
+    const { container, divs, content } = text;
+    const items = content.items as { str?: string }[]; // marked content has no text
+    return selection.registerPage({ page: index + 1, pageElement: host, textLayer: container, canvas: host.querySelector("canvas"), items, styles: content.styles, textDivs: divs });
+  }, [selection, text, hasDrawing, drawnScale, index]);
 
   return (
     <div ref={ref} className={className} style={{ width, height }} data-page={index + 1} aria-label={label}>

@@ -13,6 +13,7 @@ A desktop app for reading research papers and books with an AI beside you, in th
 - Find in the paper (Ctrl+F; Enter and Shift+Enter, or Ctrl+G, step through the matches). Accents, case and line-end hyphens don't get in the way.
 - Hover a citation or a link to an equation or figure to see what it points to; click to go there, and **Back to page N** (Alt+←) to return. Links to arXiv or DOIs can open in Sidelight.
 - Select text to highlight it in five colours, add a note, ask about it, copy it or make flashcards from it. Click a highlight to change it.
+- Selecting in a PDF follows the lines of its column, through equations and blank space, with one outline around the text; what you copy keeps its paragraphs and has words split at a line's end joined again. Shift+arrows extend it, and Ctrl+A takes the whole paper.
 - Draw a box over an equation, a table, a figure or handwriting (the area button in the header, Ctrl+Shift+A, or Alt-drag) and the model gets a picture of it: ask about it, or have it written out as LaTeX, as a table (**Copy table** pastes into a spreadsheet) or as text. Code blocks in answers have their own **Copy** button.
 - Scanned pages work too: questions about a page with no text send a picture of it, and any drag on such a page draws a box.
 - Recognize the text of a scanned PDF, so it can be searched, selected, highlighted and asked about like any other, by models that can't see pictures too. A bar over the scan offers it; the recognizer ([PP-OCRv5](https://github.com/PaddlePaddle/PaddleOCR) by PaddleOCR, 12.9 MB) is downloaded once, then scans are read as they're opened, on your computer, the page you're on first. Each file is read once. It reads English, Spanish and other Latin-alphabet languages; equations and tables come out piece by piece, so those are better asked about with the page's picture (Claude or Codex). It runs in a process of its own at low priority, on up to six processor cores; a dense page took about 1.5 seconds on a fast desktop processor, and takes a few seconds on a small laptop.
@@ -184,6 +185,7 @@ The version lives in `package.json`; `tauri.conf.json` reads it from there. When
 - `src/lib/docs.ts`, `library.ts`, `paperData.ts`, `cards.ts` — what's saved: the library, each paper's notes and chats, and flashcards with their schedule.
 - `src/lib/ocr.ts`, `ocrText.ts` — recognizing a scan's pages in turn, and laying out the words found as a page's text for search, selection and the chat.
 - `src/lib/geometry.ts`, `links.ts` — where text sits on the page: highlights, search matches and what links point to.
+- `src/lib/pdfSelection.ts` — selecting a PDF's text, with [TextGlide](https://github.com/exezbcz/textglide); `vite.config.ts` changes a few of its limits, so its version is pinned.
 - `src/lib/ruler.ts` — the reading ruler's settings, and finding a page's columns and lines for it; `src/components/ReadingRuler.tsx` draws and moves it.
 - `src/lib/exporting.ts` — Markdown and Anki exports.
 - `src/lib/updates.ts` — checking for, downloading and installing new versions.
@@ -197,3 +199,5 @@ GNU General Public License v3.0 or later. See [LICENSE](LICENSE).
 Dictation uses NVIDIA's [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), as converted to GGUF and quantized by [handy-computer](https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf). It is downloaded by the app, not shipped with it.
 
 Text recognition uses PaddleOCR's [PP-OCRv5 mobile detection](https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx) and [Latin recognition](https://huggingface.co/PaddlePaddle/latin_PP-OCRv5_mobile_rec_onnx) models, licensed under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0), downloaded by the app, not shipped with it, and run with [rten](https://github.com/robertknight/rten) (MIT or Apache 2.0).
+
+Selecting text in PDFs uses [TextGlide](https://github.com/exezbcz/textglide) by Ondřej Pulc (MIT).

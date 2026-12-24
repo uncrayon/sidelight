@@ -452,7 +452,13 @@ textarea,
   color: var(--fg-dim);
 }
 
-.pdf-page .textLayer ::selection {
+/* A PDF's selected text has one outline, drawn by textglide (src/lib/pdfSelection.ts) in the color
+   of --selection. The browser's own shows only where textglide has none, as with touch handles. */
+.viewer {
+  --textglide-color: var(--brand-orange);
+  --textglide-opacity: 0.3;
+}
+.viewer:not([data-textglide-owning]) .textLayer ::selection {
   background: var(--selection);
 }
 
@@ -1348,7 +1354,12 @@ body.resizing .reader-center {
   pointer-events: none;
   mix-blend-mode: multiply;
 }
-.page-hl,
+.page-marks svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
 .page-hit {
   position: absolute;
   border-radius: 2px;
