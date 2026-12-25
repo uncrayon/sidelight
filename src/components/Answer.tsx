@@ -1,18 +1,22 @@
-import { memo, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import Markdown, { type Components } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
-import { BookOpen, Check, Copy, FileText, Globe, Lightbulb } from "lucide-react";
+import { BookOpen, Check, Copy, FileText, Globe, LibraryBig, Lightbulb } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import "katex/dist/katex.min.css";
+import { splitCited } from "../lib/cited";
+import { findByKey } from "../lib/library";
 import { prepareMath } from "../lib/math";
+import { OpenPaper } from "../lib/openPaper";
 import { inTauri } from "../lib/platform";
 
 /**
  * Turns the citation marks models are asked to write into links the renderer can style:
  * [p. 3] and [pp. 3–4] point at a page, [knowledge] marks a claim with no source.
- * [web: Site](url) and [lit: Author Year](url) are already links.
+ * [web: Site](url), [lit: Author Year](url) and [lib: Author Year, p. 4](#lib-key-4), a page of
+ * another paper in the library, are already links.
  */
 export function linkCitations(text: string): string {
   return text
@@ -21,21 +25,32 @@ export function linkCitations(text: string): string {
 }
 
 export interface Source {
-  kind: "paper" | "web" | "lit";
+  kind: "paper" | "lib" | "web" | "lit";
   label: string;
   href: string;
 }
 
-/** Every page, web page and paper an answer cites, once each, pages first. */
+/** A library citation's paper and page: "#lib-1a2b3c4d-4" */
+export function libraryRef(href: string): { key: string; page: number } | null {
+  const m = href.match(/^#lib-([0-9a-z]+)(?:-(\d+))?$/i);
+  return m && { key: m[1].toLowerCase(), page: Math.max(1, Number(m[2] ?? 1)) };
+}
+
+/** Every page, library paper, web page and other paper an answer cites, once each, in that order. */
 export function sourcesOf(text: string): Source[] {
   const pages = new Set<number>();
   for (const m of linkCitations(text).matchAll(/\]\(#page-(\d+)\)/g)) pages.add(Number(m[1]));
+  const library = new Map<string, Source>();
+  for (const m of text.matchAll(/\[lib:\s*([^\]]+)\]\((#lib-[0-9a-z]+(?:-\d+)?)\)/gi)) {
+    if (libraryRef(m[2])) library.set(m[2].toLowerCase(), { kind: "lib", label: m[1].trim(), href: m[2].toLowerCase() });
+  }
   const links = new Map<string, Source>();
   for (const m of text.matchAll(/\[(web|lit):\s*([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g)) {
     if (!links.has(m[3])) links.set(m[3], { kind: m[1] as "web" | "lit", label: m[2].trim(), href: m[3] });
   }
   return [
     ...[...pages].sort((a, b) => a - b).map((p) => ({ kind: "paper" as const, label: `p. ${p}`, href: `#page-${p}` })),
+    ...library.values(),
     ...links.values(),
   ];
 }
@@ -96,6 +111,7 @@ function Copyable({ kind, children }: { kind: "code" | "table"; children: ReactN
 
 /** A model's answer: Markdown with LaTeX, and citations as chips. */
 export const Answer = memo(function Answer({ text, onJump }: { text: string; onJump: (index: number) => void }) {
+  const open = useContext(OpenPaper);
   const components = useMemo<Components>(
     () => ({
       pre: ({ children }) => <Copyable kind="code">{children}</Copyable>,
@@ -107,6 +123,16 @@ export const Answer = memo(function Answer({ text, onJump }: { text: string; onJ
             <button className="sr-cite sr-cite-paper" onClick={() => onJump(Number(page[1]) - 1)} title={`Go to page ${page[1]}`}>
               <FileText className="sr-icon" />
               {children}
+            </button>
+          );
+        }
+        const other = libraryRef(href);
+        if (other) {
+          const entry = findByKey(other.key);
+          return (
+            <button className="sr-cite sr-cite-lib" onClick={() => open(other.key, other.page - 1)} title={entry ? `${entry.title || entry.fileName}, page ${other.page}` : "No longer in your library"}>
+              <LibraryBig className="sr-icon" />
+              {textOf(children).replace(/^lib:\s*/i, "")}
             </button>
           );
         }
@@ -138,13 +164,13 @@ export const Answer = memo(function Answer({ text, onJump }: { text: string; onJ
         );
       },
     }),
-    [onJump],
+    [onJump, open],
   );
 
   return (
     <div className="answer">
       <Markdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={components}>
-        {linkCitations(prepareMath(text))}
+        {linkCitations(prepareMath(splitCited(text).text))}
       </Markdown>
     </div>
   );

@@ -52,6 +52,24 @@ export interface SavedAnswer {
   createdAt: number;
 }
 
+/** The rest of the library a chat may look in: none of it, all of it, or these papers. */
+export type LibraryScope = "none" | "all" | string[];
+/**
+ * What the reader chose for a chat. API models have their own: passages from the library are
+ * billed with each question, so turning it on for Claude doesn't turn it on for them.
+ */
+export interface ChatScope {
+  tools?: LibraryScope;
+  api?: LibraryScope;
+}
+
+/** A study guide written by a model: Markdown, with the pages it cites. */
+export interface Guide {
+  text: string;
+  model: string;
+  createdAt: number;
+}
+
 /** A chat message as saved: what's shown, without the state of an answer being written. */
 export interface StoredMsg {
   id: string;
@@ -63,6 +81,10 @@ export interface StoredMsg {
   quote?: Quote | null;
   /** Scanned pages whose pictures went with the question. */
   pages?: number[];
+  /** The library paper this question asks to read closely, by id: a cited one just added. */
+  focus?: string;
+  /** Only this cited paper's abstract could be had, and went with the question. */
+  abstractOf?: { label: string; title: string; link: string; page: string | null };
   /** Sent without its picture to this model, which can't see pictures. */
   textOnly?: string;
   label?: string;
@@ -75,6 +97,7 @@ export interface PastChat {
   title: string;
   updatedAt: number;
   messages: StoredMsg[];
+  scope?: ChatScope;
 }
 
 export interface PaperDoc {
@@ -84,6 +107,9 @@ export interface PaperDoc {
   chatId: string;
   chat: StoredMsg[];
   pastChats: PastChat[];
+  /** Where the current chat's answers may look. */
+  scope?: ChatScope;
+  guide?: Guide;
   /** The page breaks a book's highlights were last placed on (`EpubBook.layout`). */
   layout?: string;
 }
@@ -102,6 +128,8 @@ function fix(raw: unknown): PaperDoc {
     chatId: typeof r.chatId === "string" ? r.chatId : newId(),
     chat: list(r.chat),
     pastChats: list(r.pastChats),
+    ...(r.scope && typeof r.scope === "object" ? { scope: r.scope } : {}),
+    ...(r.guide && typeof r.guide.text === "string" ? { guide: r.guide } : {}),
     ...(typeof r.layout === "string" ? { layout: r.layout } : {}),
   };
 }
@@ -155,11 +183,20 @@ const chatTitle = (msgs: StoredMsg[]) => {
   return first.length > 80 ? `${first.slice(0, 77)}…` : first;
 };
 
+/** The current chat, for the history. */
+const asPast = (d: PaperDoc): PastChat => ({
+  id: d.chatId,
+  title: chatTitle(d.chat),
+  updatedAt: Date.now(),
+  messages: d.chat,
+  ...(d.scope ? { scope: d.scope } : {}),
+});
+
 /** Puts the current chat in the history and starts an empty one. */
 export function startNewChat(d: PaperDoc): PaperDoc {
   if (!d.chat.length) return d;
-  const past: PastChat = { id: d.chatId, title: chatTitle(d.chat), updatedAt: Date.now(), messages: d.chat };
-  return { ...d, chatId: newId(), chat: [], pastChats: [past, ...d.pastChats].slice(0, MAX_PAST_CHATS) };
+  const past = asPast(d);
+  return { ...d, chatId: newId(), chat: [], scope: undefined, pastChats: [past, ...d.pastChats].slice(0, MAX_PAST_CHATS) };
 }
 
 /** Brings back a chat from the history; the current one takes its place there. */
@@ -167,8 +204,8 @@ export function resumeChat(d: PaperDoc, id: string): PaperDoc {
   const pick = d.pastChats.find((c) => c.id === id);
   if (!pick) return d;
   const rest = d.pastChats.filter((c) => c.id !== id);
-  const current: PastChat[] = d.chat.length ? [{ id: d.chatId, title: chatTitle(d.chat), updatedAt: Date.now(), messages: d.chat }] : [];
-  return { ...d, chatId: pick.id, chat: pick.messages, pastChats: [...current, ...rest].slice(0, MAX_PAST_CHATS) };
+  const current = d.chat.length ? [asPast(d)] : [];
+  return { ...d, chatId: pick.id, chat: pick.messages, scope: pick.scope, pastChats: [...current, ...rest].slice(0, MAX_PAST_CHATS) };
 }
 
 /** Notes in reading order: by page, then down the page. */

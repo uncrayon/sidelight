@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { GraduationCap, Highlighter, LayoutGrid, List } from "lucide-react";
+import { BookOpenText, GraduationCap, Highlighter, LayoutGrid, List } from "lucide-react";
 import { nounOf, pageLabel, type LoadedPaper, type OutlineEntry } from "../lib/document";
 import { EpubPage } from "./EpubPage";
 import { PageCanvas } from "./PageCanvas";
 
-export type SidebarView = "pages" | "outline" | "notes" | "cards";
+export type SidebarView = "pages" | "outline" | "notes" | "cards" | "guide";
 
 interface Props {
   paper: LoadedPaper;
@@ -15,6 +15,7 @@ interface Props {
   onJump: (index: number) => void;
   notes: ReactNode;
   cards: ReactNode;
+  guide: ReactNode;
 }
 
 const VIEWS: { id: SidebarView; label: string; key: string; Icon: typeof List }[] = [
@@ -22,15 +23,17 @@ const VIEWS: { id: SidebarView; label: string; key: string; Icon: typeof List }[
   { id: "outline", label: "Outline", key: "Ctrl+2", Icon: List },
   { id: "notes", label: "Notes", key: "Ctrl+3", Icon: Highlighter },
   { id: "cards", label: "Flashcards", key: "Ctrl+4", Icon: GraduationCap },
+  { id: "guide", label: "Study guide", key: "Ctrl+5", Icon: BookOpenText },
 ];
 
-export function Sidebar({ paper, outline, current, view, onView, onJump, notes, cards }: Props) {
+export function Sidebar({ paper, outline, current, view, onView, onJump, notes, cards, guide }: Props) {
   return (
     <nav className="sr-sidebar" aria-label="Sidebar" data-view={view}>
       {view === "pages" && <Thumbnails paper={paper} current={current} onJump={onJump} />}
       {view === "outline" && <Outline outline={outline} current={current} onJump={onJump} empty={paper.kind === "epub" ? "This book has no table of contents." : `This ${nounOf(paper) === "book" ? "book" : "PDF"} has no bookmarks.`} />}
       {view === "notes" && notes}
       {view === "cards" && cards}
+      {view === "guide" && guide}
       <div className="sr-toggles" role="group" aria-label="Sidebar view">
         {VIEWS.map(({ id, label, key, Icon }) => (
           <button

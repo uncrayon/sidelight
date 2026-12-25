@@ -55,6 +55,8 @@ pub struct Question<'a> {
     pub reach: prompt::Reach,
     /// A long document's text, for the book tools.
     pub book: Option<&'a Path>,
+    /// The list of the other papers the chat may use, for the library tools.
+    pub library: Option<&'a Path>,
 }
 
 #[derive(Default)]
@@ -182,7 +184,7 @@ fn turns(messages: &[Message]) -> Vec<(String, String, usize)> {
 
 fn fingerprint(q: &Question<'_>) -> u64 {
     let mut h = DefaultHasher::new();
-    (q.cli, q.model, q.effort, q.web, q.system, q.reach, q.book).hash(&mut h);
+    (q.cli, q.model, q.effort, q.web, q.system, q.reach, q.book, q.library).hash(&mut h);
     (&q.paper.title, &q.paper.text, q.paper.pages, q.paper.partial, &q.paper.book).hash(&mut h);
     h.finish()
 }
@@ -192,16 +194,14 @@ async fn start(q: &Question<'_>) -> Result<Option<Conn>, ChatEvent> {
     match q.cli {
         Cli::Claude => {
             let bin = cli::find_claude().await?;
-            let ask = Ask { system: q.system, prompt: "", model: q.model, effort: q.effort, web: q.web, book: q.book, images: &[] };
+            let ask = Ask { system: q.system, prompt: "", model: q.model, effort: q.effort, web: q.web, book: q.book, library: q.library, images: &[] };
             let cmd = cli::claude_command(&bin, &scratch, &ask, true)?;
             Ok(Some(Conn::spawn(cmd, Cli::Claude, scratch)?))
         }
         Cli::Codex => {
             let bin = cli::find_codex().await?;
             let Some(mut flags) = codex_flags(&bin).await else { return Ok(None) };
-            if let Some(book) = q.book {
-                flags.extend(cli::codex_book_flags(book)?);
-            }
+            flags.extend(cli::codex_tool_flags(q.book, q.library)?);
             let mut cmd = cli::command(&bin);
             cmd.args(&flags).arg("app-server").current_dir(&scratch.work);
             let mut conn = Conn::spawn(cmd, Cli::Codex, scratch)?;
@@ -456,7 +456,7 @@ mod tests {
     fn fingerprint_changes_with_model_web_and_paper() {
         let paper = Paper { title: "T".into(), text: "[Page 1]\nx".into(), pages: 1, partial: false, kind: None, book: None };
         let other = Paper { text: "[Page 1]\ny".into(), ..paper.clone() };
-        let q = |cli, model, web, paper| Question { cli, chat: "c", system: "s", paper, messages: &[], model, effort: None, web, reach: prompt::Reach::Whole, book: None };
+        let q = |cli, model, web, paper| Question { cli, chat: "c", system: "s", paper, messages: &[], model, effort: None, web, reach: prompt::Reach::Whole, book: None, library: None };
         let base = fingerprint(&q(Cli::Claude, None, false, &paper));
         assert_eq!(base, fingerprint(&q(Cli::Claude, None, false, &paper)));
         assert_ne!(base, fingerprint(&q(Cli::Codex, None, false, &paper)));
@@ -478,7 +478,7 @@ mod tests {
                 let paper = paper.clone();
                 async move {
                     let mut answer = String::new();
-                    let q = Question { cli, chat: "t", system, paper: &paper, messages: &messages, model: None, effort: Some("low"), web: false, reach: prompt::Reach::Whole, book: None };
+                    let q = Question { cli, chat: "t", system, paper: &paper, messages: &messages, model: None, effort: Some("low"), web: false, reach: prompt::Reach::Whole, book: None, library: None };
                     let used = ask(&chats, q, &mut |e| match e {
                         ChatEvent::Delta { text } => answer.push_str(&text),
                         ChatEvent::Replace { text } => answer = text,
@@ -515,12 +515,12 @@ mod tests {
             let path = crate::book::store(&dir, "test", &crate::book::BookText { title: "Sea Tales".into(), pages: pages.clone() }).unwrap();
             let text = (0..3).map(|i| format!("[Page {}]\n{}\n", i + 1, pages[i])).collect::<Vec<_>>().join("\n");
             let paper = Paper { title: "Sea Tales".into(), text, pages: 300, partial: true, kind: Some("book".into()), book: Some("test".into()) };
-            let system = prompt::system(false, "book", prompt::Reach::Tools);
+            let system = prompt::system(false, "book", prompt::Reach::Tools, prompt::Others::None);
             let messages = vec![msg("user", "What does the Zorblax constant equal, and on which page is it? Answer in one short sentence.")];
             let chats = Arc::new(Chats::default());
             let mut answer = String::new();
             let mut statuses = vec![];
-            let q = Question { cli, chat: "b", system: &system, paper: &paper, messages: &messages, model: None, effort: Some("low"), web: false, reach: prompt::Reach::Tools, book: Some(&path) };
+            let q = Question { cli, chat: "b", system: &system, paper: &paper, messages: &messages, model: None, effort: Some("low"), web: false, reach: prompt::Reach::Tools, book: Some(&path), library: None };
             let used = ask(&chats, q, &mut |e| match e {
                 ChatEvent::Delta { text } => answer.push_str(&text),
                 ChatEvent::Replace { text } => answer = text,
@@ -538,6 +538,86 @@ mod tests {
         });
     }
 
+    /// What the open paper doesn't say is in another of the library's papers: the model has to
+    /// find it with the library tools and cite its page. Then a paper added to the same chat is
+    /// found too, without starting the process again. Build the app first, then run with:
+    /// SIDELIGHT_BOOK_SERVER=target/debug/sidelight cargo test -- --ignored asks_the_library --nocapture
+    fn asks_the_library(cli: Cli) {
+        use crate::shelf;
+        tauri::async_runtime::block_on(async {
+            let dir = std::env::temp_dir().join(format!("sidelight-library-test-{}-{cli:?}", std::process::id()));
+            let texts = dir.join("texts");
+            let entry = |id: &str, title: &str| shelf::Paper { id: id.into(), title: title.into(), source: "file".into(), preprint: false };
+            let papers = [entry("aaaa1111ffff", "Constants of the archive (Quill 1999)"), entry("bbbb2222ffff", "Tides and moons (Marsh 2004)")];
+            let store = |id: &str, pages: Vec<String>| crate::book::store(&texts, id, &crate::book::BookText { title: String::new(), pages }).unwrap();
+            let mut first: Vec<String> = (1..=30).map(|i| format!("Section {i}. Notes on the archive's instruments.")).collect();
+            first[16] = "We measured the Zorblax constant under pressure: it equals 417.".into();
+            store("aaaa1111ffff", first);
+            store("bbbb2222ffff", vec!["Tides follow the Moon.".into(), "The Marsh tide index is 88 in winter.".into()]);
+            let scope = dir.join("scope.json");
+            let look_in = |papers: &[shelf::Paper]| shelf::write_scope(&scope, &shelf::Scope { texts: texts.clone(), papers: papers.to_vec() }).unwrap();
+
+            let paper = Paper { title: "On harbours".into(), text: "[Page 1]\nHarbours are built where the sea is calm. The Zorblax constant is used without giving its value.".into(), pages: 1, partial: false, kind: None, book: None };
+            let system = prompt::system(false, "paper", prompt::Reach::Whole, prompt::Others::Tools);
+            let chats = Arc::new(Chats::default());
+            let mut messages = vec![];
+            for (question, value, link, now) in [
+                ("What value does the Zorblax constant have? One short sentence.", "417", "#lib-aaaa1111-17", &papers[..1]),
+                ("And what is the Marsh tide index in winter? One short sentence.", "88", "#lib-bbbb2222-2", &papers[..]),
+            ] {
+                look_in(now);
+                messages.push(msg("user", question));
+                let mut answer = String::new();
+                let mut statuses = vec![];
+                let q = Question { cli, chat: "l", system: &system, paper: &paper, messages: &messages, model: None, effort: Some("low"), web: false, reach: prompt::Reach::Whole, book: None, library: Some(&scope) };
+                let used = ask(&chats, q, &mut |e| match e {
+                    ChatEvent::Delta { text } => answer.push_str(&text),
+                    ChatEvent::Replace { text } => answer = text,
+                    ChatEvent::Status { text } => statuses.push(text),
+                    ChatEvent::Error { message, .. } => panic!("{message}"),
+                    _ => {}
+                })
+                .await
+                .unwrap();
+                println!("{cli:?} statuses: {statuses:?}\nanswer: {answer}\n");
+                assert!(used);
+                assert!(answer.contains(value) && answer.contains(link), "{answer}");
+                messages.push(msg("assistant", &answer));
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    /// The study guide, and the line for a cited paper that an answer would need.
+    /// Run with: cargo test -- --ignored guides_and_suggests --nocapture
+    fn guides_and_suggests(cli: Cli) {
+        tauri::async_runtime::block_on(async {
+            let text = "[Page 1]\nBounds for harbour waves\nWe study standing waves in a closed harbour. Using the resonance lemma of Quill [1] we show that the first mode has period T = 2L/c, where L is the length and c the wave speed.\n[Page 2]\nProof. By the resonance lemma [1], whose proof is long and which we don't repeat, the modes are discrete. Integrating over the harbour gives T = 2L/c.\n[Page 3]\nMeasurements in three harbours agree within 4%.\nReferences\n[1] A. Quill. A resonance lemma for closed basins. arXiv:1401.99999, 2014.";
+            let paper = Paper { title: "Bounds for harbour waves".into(), text: text.into(), pages: 3, partial: false, kind: None, book: None };
+            let whole = prompt::Reach::Whole;
+            for (system, question, wants) in [
+                (prompt::guide_system("paper", whole), "Write the study guide for this paper.", vec!["## ", "p. 2]", "p. 3]"]),
+                (prompt::system(false, "paper", whole, prompt::Others::None), "How is the resonance lemma proved, step by step?", vec!["[read: Quill 2014 | A resonance lemma for closed basins]", "1401.99999"]),
+            ] {
+                let mut answer = String::new();
+                let messages = [msg("user", question)];
+                let prompt = prompt::transcript(&paper, whole, &messages);
+                let q = crate::ai::cli::Ask { system: &system, prompt: &prompt, model: None, effort: Some("low"), web: false, book: None, library: None, images: &[] };
+                let mut emit = |e| match e {
+                    ChatEvent::Delta { text } => answer.push_str(&text),
+                    ChatEvent::Replace { text } => answer = text,
+                    ChatEvent::Error { message, .. } => panic!("{message}"),
+                    _ => {}
+                };
+                if cli == Cli::Claude { crate::ai::cli::ask_claude(q, &mut emit).await } else { crate::ai::cli::ask_codex(q, &mut emit).await }.unwrap();
+                println!("{cli:?}:\n{answer}\n");
+                for w in wants {
+                    assert!(answer.contains(w), "no {w}");
+                }
+            }
+        });
+    }
+
     fn png_url(bytes: &[u8]) -> String {
         use base64::Engine;
         format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
@@ -551,7 +631,7 @@ mod tests {
             let note = png_url(include_bytes!("testdata/note.png"));
             let gate = png_url(include_bytes!("testdata/gate.png"));
             let paper = Paper { title: "Note".into(), text: "[Page 1]\nA short note about a building.".into(), pages: 1, partial: false, kind: None, book: None };
-            let system = prompt::system(false, "paper", prompt::Reach::Whole);
+            let system = prompt::system(false, "paper", prompt::Reach::Whole, prompt::Others::None);
             let chats = Arc::new(Chats::default());
             let ask_once = |messages: Vec<Message>| {
                 let chats = chats.clone();
@@ -559,7 +639,7 @@ mod tests {
                 let system = system.clone();
                 async move {
                     let mut answer = String::new();
-                    let q = Question { cli, chat: "p", system: &system, paper: &paper, messages: &messages, model: None, effort: Some("low"), web: false, reach: prompt::Reach::Whole, book: None };
+                    let q = Question { cli, chat: "p", system: &system, paper: &paper, messages: &messages, model: None, effort: Some("low"), web: false, reach: prompt::Reach::Whole, book: None, library: None };
                     let used = ask(&chats, q, &mut |e| match e {
                         ChatEvent::Delta { text } => answer.push_str(&text),
                         ChatEvent::Replace { text } => answer = text,
@@ -588,7 +668,7 @@ mod tests {
             let one = vec![Message { images: vec![gate], ..msg("user", "What is the gate number in the attached picture? Number only.") }];
             let text = prompt::transcript(&paper, prompt::Reach::Whole, &one);
             let images = prompt::pictures(&one);
-            let a = Ask { system: &system, prompt: &text, model: None, effort: Some("low"), web: false, book: None, images: &images };
+            let a = Ask { system: &system, prompt: &text, model: None, effort: Some("low"), web: false, book: None, library: None, images: &images };
             let mut answer = String::new();
             let mut on = |e: ChatEvent| match e {
                 ChatEvent::Delta { text } => answer.push_str(&text),
@@ -627,6 +707,30 @@ mod tests {
     #[ignore]
     fn codex_finds_in_the_book() {
         finds_in_the_book(Cli::Codex);
+    }
+
+    #[test]
+    #[ignore]
+    fn claude_asks_the_library() {
+        asks_the_library(Cli::Claude);
+    }
+
+    #[test]
+    #[ignore]
+    fn codex_asks_the_library() {
+        asks_the_library(Cli::Codex);
+    }
+
+    #[test]
+    #[ignore]
+    fn claude_guides_and_suggests() {
+        guides_and_suggests(Cli::Claude);
+    }
+
+    #[test]
+    #[ignore]
+    fn codex_guides_and_suggests() {
+        guides_and_suggests(Cli::Codex);
     }
 
     #[test]

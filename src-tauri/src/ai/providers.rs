@@ -66,6 +66,11 @@ pub struct Settings {
     /// Let models search the web when the paper isn't enough.
     #[serde(default = "yes")]
     pub web: bool,
+    /// Let models look in the rest of the library when the paper isn't enough. Claude and
+    /// Codex only: they search when they need to, while an API model would get passages, and
+    /// be billed for them, with every question.
+    #[serde(default = "yes")]
+    pub library: bool,
     /// Whether a model can see pictures, by `picture_key`: from its provider's list when it was
     /// chosen, or learned from asking it with one.
     #[serde(default)]
@@ -74,7 +79,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { default_provider: None, models: HashMap::new(), efforts: HashMap::new(), custom: vec![], key_hints: HashMap::new(), web: true, pictures: HashMap::new() }
+        Settings { default_provider: None, models: HashMap::new(), efforts: HashMap::new(), custom: vec![], key_hints: HashMap::new(), web: true, library: true, pictures: HashMap::new() }
     }
 }
 

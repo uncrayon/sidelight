@@ -20,17 +20,19 @@ import { SAVE_ERROR, flushAll, useDoc } from "./lib/docs";
 import { ankiText, saveExport } from "./lib/exporting";
 import { OPENABLE, pickDocument, readDocumentPath, type PickedFile } from "./lib/files";
 import { fingerprint } from "./lib/hash";
-import { fetchPaper, findBySource, findPaper, forgetPaper, library, savePaper, type PaperEntry, type PaperSource } from "./lib/library";
+import { fetchPaper, findByKey, findPaper, forgetPaper, library, linkOf, matchPaper, savePaper, type PaperEntry, type PaperSource } from "./lib/library";
+import { OpenPaper } from "./lib/openPaper";
 import { forgetPaperDoc, paperDoc, placeHighlights } from "./lib/paperData";
 import { atTextSize, closeDocument, coverOf, openDocument, outlineOf, pageLabel } from "./lib/document";
 import { disposeRecognition } from "./lib/ocr";
+import { prepareLibrary, storeText } from "./lib/shelf";
 import { toggleRuler, useRuler } from "./lib/ruler";
 import { stepTextSize, textSize } from "./lib/textSize";
 import { detectPlatform, inTauri } from "./lib/platform";
 import { findUpdate, type Update } from "./lib/updates";
 
 const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
-const VIEW_KEYS: Record<string, SidebarView> = { "1": "pages", "2": "outline", "3": "notes", "4": "cards" };
+const VIEW_KEYS: Record<string, SidebarView> = { "1": "pages", "2": "outline", "3": "notes", "4": "cards", "5": "guide" };
 
 function describeError(e: unknown): string {
   const name = (e as { name?: string })?.name;
@@ -148,6 +150,8 @@ export default function App() {
       outlineOf(paper)
         .then((outline) => patchTab(id, { outline }))
         .catch(() => patchTab(id, { outline: [] }));
+      // For searching the library, once the first pages are drawn. A paper closed before that is read at the next start.
+      setTimeout(() => storeText(paper).catch(() => {}), 2500);
       if (!entry?.cover) coverOf(paper).then((cover) => savePaper({ id, cover }), () => {});
       return id;
     },
@@ -183,7 +187,7 @@ export default function App() {
     [run, openData],
   );
 
-  /** Opens an arXiv number or link, a DOI, or a PDF's address. */
+  /** Opens an arXiv number or link, a DOI, or a PDF's address: from the library when it's there. */
   const openLink = useCallback(
     (input: string) =>
       run("Downloading…", async () => {
@@ -195,26 +199,38 @@ export default function App() {
           await openData({ name: input.split("/").pop() || "paper.pdf", data: new Uint8Array(await r.arrayBuffer()), source: { kind: "url", ref: url, url } });
           return;
         }
+        await library.loaded;
+        const link = await linkOf(input);
+        const known = link && matchPaper(link);
+        // Another version than the library's is downloaded.
+        const asked = link?.kind === "arxiv" && link.ref.match(/v\d+$/)?.[0];
+        if (known && (!asked || (known.source.kind === "arxiv" && known.source.ref === link.ref))) {
+          // A file of theirs that has moved doesn't stop the link from opening.
+          const there = known.source.kind !== "file" || (await readDocumentPath(known.source.path).then(() => true, () => false));
+          if (there) return openEntryRef.current(known);
+        }
         const got = await fetchPaper(input);
         if (got.status === "notFound") {
           fail(got.message, { page: got.page });
           return;
         }
         const file = await readDocumentPath(got.path);
-        await openData({ ...file, title: got.title, source: { kind: got.kind, ref: got.reference, url: got.url, path: got.path } });
+        const id = await openData({ ...file, title: got.title, source: { kind: got.kind, ref: got.reference, url: got.url, path: got.path } });
+        if (got.preprint) savePaper({ id, preprint: true });
       }),
     [run, fail, openData],
   );
 
+  const openEntryRef = useRef<(entry: PaperEntry, start?: number) => Promise<void>>(async () => {});
   const openEntry = useCallback(
-    (entry: PaperEntry, start?: number) => {
+    async (entry: PaperEntry, start?: number) => {
       if (tabsRef.current.some((t) => t.id === entry.id)) {
         setActive(entry.id);
         if (start !== undefined) patchView(entry.id, { jump: { index: start, nonce: Math.random() } });
         return;
       }
       const s = entry.source;
-      run(
+      await run(
         "Opening…",
         async () => {
           let file: PickedFile;
@@ -230,11 +246,10 @@ export default function App() {
               file = await readDocumentPath(s.path);
             } catch {
               // The downloaded copy is gone: download it again.
-              const existing = findBySource(s.kind, s.ref);
               const got = await fetchPaper(s.ref);
               if (got.status === "notFound") throw new Error(got.message);
               file = await readDocumentPath(got.path);
-              if (existing) savePaper({ id: existing.id, source: { ...s, path: got.path } });
+              savePaper({ id: entry.id, source: { ...s, path: got.path } });
             }
           } else {
             const r = await fetch(s.url);
@@ -247,6 +262,17 @@ export default function App() {
       );
     },
     [run, openData, patchView],
+  );
+  openEntryRef.current = openEntry;
+
+  /** Opens a library paper an answer cites, at the page. */
+  const openCited = useCallback(
+    (key: string, page?: number) => {
+      const entry = findByKey(key);
+      if (entry) openEntry(entry, page === undefined ? undefined : Math.min(page, Math.max(0, entry.pages - 1)));
+      else say("That paper is no longer in your library.");
+    },
+    [openEntry, say],
   );
 
   const locate = useCallback(
@@ -372,7 +398,7 @@ export default function App() {
     try {
       setOverview(await ai.overview());
     } catch {
-      setOverview({ providers: [], defaultProvider: null, web: true });
+      setOverview({ providers: [], defaultProvider: null, web: true, library: true });
     }
   }, []);
   const changeOverview = useCallback((change: (o: Overview) => Overview) => setOverview((o) => o && change(o)), []);
@@ -384,6 +410,12 @@ export default function App() {
   useEffect(() => {
     refreshOverview();
   }, [refreshOverview]);
+
+  // Read the papers the library's search doesn't cover yet, once the app has settled.
+  useEffect(() => {
+    const t = setTimeout(() => void prepareLibrary(), 4000);
+    return () => clearTimeout(t);
+  }, []);
 
   // Save everything before the window closes.
   useEffect(() => {
@@ -567,30 +599,32 @@ export default function App() {
         />
       )}
       <div className="app-body">
-        {tabs.map((t) => (
-          <Reader
-            key={t.id}
-            tab={t}
-            active={t.id === active}
-            onView={patchView}
-            onZoomStep={zoomStep}
-            sidebarOpen={sidebarOpen}
-            sidebarView={sidebarView}
-            onSidebarView={showSidebarView}
-            chatOpen={chatOpen}
-            onChatOpen={openChat}
-            overview={overview}
-            onRecheck={refreshOverview}
-            onOverview={changeOverview}
-            onOpenSettings={openSettings}
-            onReview={startReview}
-            onOpenLink={openLink}
-            onNotice={say}
-            areaMode={areaMode && t.id === active}
-            onAreaMode={setAreaMode}
-            covered={settingsOpen || menuOpen || !!review || !!removing}
-          />
-        ))}
+        <OpenPaper.Provider value={openCited}>
+          {tabs.map((t) => (
+            <Reader
+              key={t.id}
+              tab={t}
+              active={t.id === active}
+              onView={patchView}
+              onZoomStep={zoomStep}
+              sidebarOpen={sidebarOpen}
+              sidebarView={sidebarView}
+              onSidebarView={showSidebarView}
+              chatOpen={chatOpen}
+              onChatOpen={openChat}
+              overview={overview}
+              onRecheck={refreshOverview}
+              onOverview={changeOverview}
+              onOpenSettings={openSettings}
+              onReview={startReview}
+              onOpenLink={openLink}
+              onNotice={say}
+              areaMode={areaMode && t.id === active}
+              onAreaMode={setAreaMode}
+              covered={settingsOpen || menuOpen || !!review || !!removing}
+            />
+          ))}
+        </OpenPaper.Provider>
         {active === null && (
           <Library
             papers={lib.papers}
@@ -601,7 +635,7 @@ export default function App() {
             dragging={dragging}
             onPick={pickAndOpen}
             onOpenLink={openLink}
-            onOpenEntry={(e) => openEntry(e)}
+            onOpenEntry={openEntry}
             onRemove={setRemoving}
             onReview={() => startReview(null)}
             onExportCards={exportAllCards}

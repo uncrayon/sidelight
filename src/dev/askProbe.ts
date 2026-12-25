@@ -3,18 +3,35 @@
 //   VITE_ASK=/dev-files/x.pdf VITE_ASK_PROVIDER=codex npm run tauri dev
 // A PDF or EPUB; VITE_ASK_PAGE sets the page being read, from 1. VITE_ASK_AREA="x,y,w,h" (page
 // fractions) asks about that area's picture; a scanned page goes as a picture anyway.
-// VITE_ASK_Q2 asks a follow-up in the same chat.
+// VITE_ASK_Q2 asks a follow-up in the same chat. VITE_ASK_LIBRARY=/dev-files/y.pdf puts that paper
+// in the library first, for the answers to look in, and VITE_ASK_GUIDE=1 has a study guide written.
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ai, type ChatEvent } from "../lib/ai";
 import { openDocument } from "../lib/document";
 import { documentContext, paperContext } from "../lib/paperText";
 import { chatTurns, looksScanned, nativeTextsOf, picturesOf, textsOf } from "../lib/document";
 import type { Quote } from "../lib/paperData";
+import { writeGuide } from "../lib/guide";
+import { fingerprint } from "../lib/hash";
+import { findPaper, forgetPaper, library, savePaper } from "../lib/library";
+import { libraryFor, storeText } from "../lib/shelf";
 
 const log = (...a: unknown[]) => console.warn("[ask]", ...a);
 
 export async function runAskProbe(url: string, providerId: string | undefined, question: string) {
+  const other = import.meta.env.VITE_ASK_LIBRARY as string | undefined;
+  let added = "";
   try {
+    if (other) {
+      await library.loaded;
+      const file = new Uint8Array(await (await fetch(other)).arrayBuffer());
+      const name = other.split("/").pop()!;
+      const id = fingerprint(file);
+      if (!findPaper(id)) added = id;
+      const doc = await openDocument(file, name, id);
+      savePaper({ id, title: doc.title || name, fileName: name, pages: doc.sizes.length, source: { kind: "file", path: "" }, openedAt: Date.now() });
+      log("library", id.slice(0, 8), `"${doc.title}"`, "text saved:", await storeText(doc));
+    }
     const t0 = performance.now();
     const overview = await ai.overview();
     log(
@@ -53,7 +70,7 @@ export async function runAskProbe(url: string, providerId: string | undefined, q
         let text = "";
         const counts: Record<string, number> = {};
         const events: ChatEvent[] = [];
-        await ai.ask({ id: `probe-${id}-${n}`, provider: id, web: false, paper: context, messages: turns, chat: `probe-chat-${id}` }, (e) => {
+        await ai.ask({ id: `probe-${id}-${n}`, provider: id, web: false, library: other ? libraryFor("all", "probe") : null, paper: context, messages: turns, chat: `probe-chat-${id}` }, (e) => {
           counts[e.type] = (counts[e.type] ?? 0) + 1;
           if (!first && (e.type === "delta" || e.type === "replace")) first = performance.now() - start;
           if (e.type === "delta") text += e.text;
@@ -66,6 +83,11 @@ export async function runAskProbe(url: string, providerId: string | undefined, q
         msgs.push({ role: "assistant", content: text });
       }
       await ai.endChat(`probe-chat-${id}`).catch(() => {});
+      if (import.meta.env.VITE_ASK_GUIDE) {
+        const start = performance.now();
+        const guide = await writeGuide({ id: `probe-guide-${id}`, provider: p, paper, onProgress: () => {} });
+        log(id, `study guide by ${guide.model} in ${Math.round(performance.now() - start)} ms:\n${guide.text}`);
+      }
     }
     // Cancel: start a long answer and stop it after 3 s.
     const id = ids[0];
@@ -82,6 +104,8 @@ export async function runAskProbe(url: string, providerId: string | undefined, q
   } catch (e) {
     log("failed", e);
   }
+  const entry = added && findPaper(added);
+  if (entry) await forgetPaper(entry);
   await new Promise((r) => setTimeout(r, 500));
   await getCurrentWindow().close();
 }

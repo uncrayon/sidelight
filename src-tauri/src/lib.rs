@@ -3,6 +3,7 @@ pub mod book;
 pub mod dictation;
 mod download;
 mod library;
+pub mod shelf;
 pub mod ocr;
 
 use std::path::PathBuf;
@@ -62,7 +63,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let config = app.path().app_config_dir()?;
-            app.manage(ai::AiState::new(config, app.path().app_cache_dir()?));
+            let data = app.path().app_data_dir()?;
+            app.manage(ai::AiState::new(config, library::texts_dir(&data), app.path().app_cache_dir()?));
             app.manage(library::Library::new(app.path().app_data_dir()?));
             app.manage(dictation::Dictation::new(app.path().app_data_dir()?));
             app.manage(ocr::Ocr::new(app.path().app_data_dir()?));
@@ -78,13 +80,13 @@ pub fn run() {
             ai::ai_set_effort,
             ai::ai_choices,
             ai::ai_set_web,
+            ai::ai_set_library,
             ai::ai_set_key,
             ai::ai_remove_key,
             ai::ai_add_custom,
             ai::ai_remove_custom,
             ai::ai_models,
             ai::ai_ask,
-            ai::ai_store_book,
             ai::ai_cancel,
             library::doc_read,
             library::doc_write,
@@ -92,6 +94,12 @@ pub fn run() {
             library::paper_file_delete,
             library::export_file,
             library::fetch_paper,
+            library::fetch_cited,
+            library::paper_link,
+            library::text_store,
+            library::text_list,
+            library::text_forget,
+            library::library_search,
             dictation::dictation_status,
             dictation::dictation_install,
             dictation::dictation_cancel_install,

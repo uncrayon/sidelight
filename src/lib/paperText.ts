@@ -1,5 +1,5 @@
-import { ai, type PaperContext, type Provider } from "./ai";
-import { inTauri } from "./platform";
+import type { PaperContext, Provider } from "./ai";
+import { storeText } from "./shelf";
 import { outlineOf, recognizedPages, textsOf, type LoadedPaper, type OutlineEntry } from "./document";
 
 /**
@@ -98,30 +98,6 @@ export function bookWindow(texts: string[], outline: OutlineEntry[] | null, focu
   return around(texts, spot, focus, range, maxChars);
 }
 
-const stored = new Map<string, Promise<boolean>>();
-
-/**
- * Hands a book's text to the app, which keeps it for the model to search. Once per book, and
- * again when more of its scanned pages have been recognized (`version`).
- */
-function storeBook(id: string, title: string, texts: string[], version = 0): Promise<boolean> {
-  if (!inTauri()) return Promise.resolve(false);
-  const key = `${id}:${version}`;
-  let done = stored.get(key);
-  if (!done) {
-    done = ai.storeBook(id, title, texts).then(
-      () => true,
-      (e) => {
-        console.error(e);
-        stored.delete(key);
-        return false;
-      },
-    );
-    stored.set(key, done);
-  }
-  return done;
-}
-
 /** "1–3, 7 and 9" */
 export function pageRanges(pages: number[]): string {
   const runs: string[] = [];
@@ -160,6 +136,6 @@ export async function documentContext(paper: LoadedPaper, provider: Provider, fo
   const pages = bookWindow(texts, outline, focus);
   const contents = contentsText(outline);
   const text = `${note}${contents ? `Contents:\n${contents}\n\n` : ""}${pages.map((i) => block(texts, i)).join("\n")}`;
-  const kept = await storeBook(paper.id, title, texts, recognized.length);
+  const kept = await storeText(paper);
   return { context: { title, text, pages: texts.length, partial: true, kind: "book", book: kept ? paper.id : null }, texts };
 }

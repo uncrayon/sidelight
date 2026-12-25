@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
-import { ArrowRight, Download, FileText, GraduationCap, Link, LoaderCircle, MoreVertical, X } from "lucide-react";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { ArrowRight, Download, FileText, GraduationCap, Link, LoaderCircle, MoreVertical, Search, X } from "lucide-react";
 import { isDue, type Card } from "../lib/cards";
 import { sourceLabel, type PaperEntry } from "../lib/library";
+import { searchLibrary, usePreparing, type ShelfHit } from "../lib/shelf";
 
 export interface LibraryError {
   message: string;
@@ -20,7 +21,7 @@ interface Props {
   dragging: boolean;
   onPick: () => void;
   onOpenLink: (input: string) => void;
-  onOpenEntry: (entry: PaperEntry) => void;
+  onOpenEntry: (entry: PaperEntry, page?: number) => void;
   onRemove: (entry: PaperEntry) => void;
   onReview: () => void;
   onExportCards: () => void;
@@ -42,6 +43,7 @@ export function Library(p: Props) {
   const papers = [...p.papers].sort((a, b) => b.openedAt - a.openedAt);
   const due = p.cards.filter((c) => isDue(c)).length;
   const cardPapers = new Set(p.cards.map((c) => c.paperId)).size;
+  const [query, setQuery] = useState("");
 
   const error = p.error && (
     <div className="library-error" role="alert">
@@ -67,7 +69,7 @@ export function Library(p: Props) {
       <main className="empty" data-dragging={p.dragging}>
         <div className="empty-icon">{p.busy ? <LoaderCircle className="spin" /> : <FileText />}</div>
         <h1>{p.busy ?? (p.dragging ? "Drop to open" : "Open a paper or book")}</h1>
-        <p>Drop a PDF or EPUB here, choose one from your computer, or paste an arXiv link or DOI.</p>
+        <p>Drop a PDF or EPUB here, choose one from your computer, or paste an arXiv or alphaXiv link or a DOI.</p>
         <button className="sr-btn sr-btn-pill sr-btn-suggested" onClick={p.onPick} disabled={!!p.busy}>
           Open a file…
         </button>
@@ -97,7 +99,10 @@ export function Library(p: Props) {
         )}
         {error}
 
-        {p.cards.length > 0 && (
+        <LibrarySearch query={query} onQuery={setQuery} />
+        {query.trim() && <SearchResults {...p} query={query.trim()} papers={papers} />}
+
+        {!query.trim() && p.cards.length > 0 && (
           <ul className="sr-list library-review">
             <li className="sr-row">
               <span className="sr-row-icon">
@@ -120,14 +125,125 @@ export function Library(p: Props) {
           </ul>
         )}
 
-        <span className="sr-group-label library-label">Recent</span>
-        <div className="library-grid">
-          {papers.map((e) => (
-            <PaperCard key={e.id} entry={e} open={p.openIds.has(e.id)} onOpen={() => p.onOpenEntry(e)} onRemove={() => p.onRemove(e)} />
-          ))}
-        </div>
+        {!query.trim() && (
+          <>
+            <span className="sr-group-label library-label">Recent</span>
+            <div className="library-grid">
+              {papers.map((e) => (
+                <PaperCard key={e.id} entry={e} open={p.openIds.has(e.id)} onOpen={() => p.onOpenEntry(e)} onRemove={() => p.onRemove(e)} />
+              ))}
+            </div>
+          </>
+        )}
       </div>
     </main>
+  );
+}
+
+function LibrarySearch({ query, onQuery }: { query: string; onQuery: (q: string) => void }) {
+  const preparing = usePreparing();
+  return (
+    <div className="library-search">
+      <span className="sr-entry">
+        <Search className="sr-icon" />
+        <input
+          type="search"
+          aria-label="Search your papers"
+          placeholder="Search your papers, titles and text"
+          value={query}
+          onChange={(e) => onQuery(e.target.value)}
+          onKeyDown={(e) => e.key === "Escape" && onQuery("")}
+        />
+        {query && (
+          <button className="sr-btn sr-btn-flat sr-btn-icon sr-btn-small" aria-label="Clear the search" title="Clear (Esc)" onClick={() => onQuery("")}>
+            <X />
+          </button>
+        )}
+      </span>
+      {preparing > 0 && (
+        <span className="sr-caption sr-dim library-preparing" role="status">
+          <LoaderCircle className="sr-icon spin" />
+          Reading {preparing === 1 ? "1 paper" : `${preparing} papers`} for the search…
+        </span>
+      )}
+    </div>
+  );
+}
+
+const plain = (s: string) => s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+
+/** An excerpt with the words searched for in bold. */
+function Marked({ text, query }: { text: string; query: string }) {
+  const words = plain(query).match(/[\p{L}\p{N}]+/gu) ?? [];
+  // The search finds plurals, and what the last word may be the start of.
+  const found = (part: string) =>
+    words.some((w, i) => part === w || (i === words.length - 1 && w.length > 1 && part.startsWith(w)) || [part, w].map((x) => x.replace(/(ie)?s$/, (_, y) => (y ? "y" : ""))).every((x, _, a) => x.length > 2 && x === a[0]));
+  return (
+    <>
+      {text.split(/([\p{L}\p{N}\p{M}]+)/u).map((part, i) => (
+        <Fragment key={i}>{i % 2 && found(plain(part)) ? <mark>{part}</mark> : part}</Fragment>
+      ))}
+    </>
+  );
+}
+
+/** Papers with the words in their title, then pages with them in their text. */
+function SearchResults({ query, papers, openIds, onOpenEntry, onRemove }: Pick<Props, "openIds" | "onOpenEntry" | "onRemove"> & { query: string; papers: PaperEntry[] }) {
+  const [found, setFound] = useState<{ query: string; hits: ShelfHit[] } | null>(null);
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(() => {
+      searchLibrary(query).then(
+        (hits) => live && setFound({ query, hits }),
+        () => live && setFound({ query, hits: [] }),
+      );
+    }, 200);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [query]);
+  const words = plain(query).split(/\s+/);
+  const titled = papers.filter((p) => words.every((w) => plain(`${p.title} ${p.fileName}`).includes(w)));
+  const hits = (found?.hits ?? []).flatMap((h) => {
+    const entry = papers.find((p) => p.id === h.paper);
+    return entry ? [{ ...h, entry }] : [];
+  });
+  const done = found?.query === query;
+  return (
+    <>
+      {titled.length > 0 && (
+        <>
+          <span className="sr-group-label library-label">In titles</span>
+          <div className="library-grid">
+            {titled.map((e) => (
+              <PaperCard key={e.id} entry={e} open={openIds.has(e.id)} onOpen={() => onOpenEntry(e)} onRemove={() => onRemove(e)} />
+            ))}
+          </div>
+        </>
+      )}
+      {hits.length > 0 && (
+        <>
+          <span className="sr-group-label library-label">In the text</span>
+          <ul className="sr-list library-hits">
+            {hits.map((h) => (
+              <li key={`${h.paper}:${h.page}`}>
+                <button className="sr-row library-hit" onClick={() => onOpenEntry(h.entry, h.page)}>
+                  <span className="sr-row-text">
+                    <span className="library-hit-title">{h.entry.title || h.entry.fileName}</span>
+                    <span className="sr-row-subtitle">
+                      <Marked text={h.excerpt} query={found!.query} />
+                    </span>
+                  </span>
+                  <span className="sr-caption sr-dim">p. {h.page + 1}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {done && !titled.length && !hits.length && <p className="library-none sr-dim">No paper has “{query}” in its title or text.</p>}
+    </>
   );
 }
 
@@ -143,8 +259,8 @@ function LinkEntry({ busy, onOpen }: { busy: boolean; onOpen: (input: string) =>
     <span className="sr-entry link-entry">
       <Link className="sr-icon" />
       <input
-        aria-label="arXiv link, DOI or PDF address"
-        placeholder="arXiv link, DOI or PDF address"
+        aria-label="arXiv or alphaXiv link, DOI or PDF address"
+        placeholder="arXiv or alphaXiv link, DOI, PDF address"
         value={text}
         disabled={busy}
         onChange={(e) => setText(e.target.value)}

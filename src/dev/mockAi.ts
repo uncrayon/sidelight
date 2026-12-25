@@ -1,10 +1,13 @@
 // Development only, in a plain browser (no Tauri): a stand-in backend so the chat and settings
 // screens can be looked at. Enabled with ?mockai in the address.
-import type { ChatEvent, Overview } from "../lib/ai";
+import type { ChatEvent, Overview, ShelfPaper } from "../lib/ai";
+import type { Cited, Got } from "../lib/cited";
+import { library } from "../lib/library";
 
 const overview: Overview = {
   defaultProvider: "codex",
   web: true,
+  library: true,
   providers: [
     { id: "claude", name: "Claude", kind: "claude", baseUrl: null, keyUrl: null, needsKey: false, custom: false, maxPaperChars: 600000, state: "signedOut", version: "2.1.348", model: null, effort: null, keyHint: null, pictures: true },
     { id: "codex", name: "Codex", kind: "codex", baseUrl: null, keyUrl: null, needsKey: false, custom: false, maxPaperChars: 600000, state: "ready", version: "0.177.4", model: null, effort: null, keyHint: null, pictures: true },
@@ -47,6 +50,29 @@ export function mockCall(cmd: string, args?: Record<string, unknown>): unknown {
   return null;
 }
 
+const GUIDE = `## In short
+The paper asks how many limit cycles one famous quadratic system has, and proves with a computer that the answer is **exactly four** [p. 2].
+
+## Before you read
+- **Limit cycle**: a closed loop that nearby paths of a system wind towards or away from.
+- **Quadratic system**: two rates of change, $\\dot x$ and $\\dot y$, each a polynomial of degree two.
+- **Interval arithmetic**: computing with ranges instead of rounded numbers, so a result is a proof [knowledge].
+
+## Key ideas
+- At least four cycles were known since 1980; whether there are more was open [p. 2].
+- The plane is cut into regions, each shown to hold one cycle or none [pp. 4-5].
+- Near the origin the cycles are too small for a direct computation, so a change of variables blows them up [p. 3].
+
+## Reading order
+1. The introduction, for the question [p. 1].
+2. The main theorem and its figure [p. 2].
+3. Section 3, slowly: the change of variables is the heart of it [p. 3].
+4. Skim the tables of intervals the first time [pp. 5-6].
+
+## Check yourself
+- Why isn't a numerical picture of four cycles a proof? [p. 2]
+- What does the change of variables make possible? [p. 3]`;
+
 const CARDS = `[
   {"front": "How many limit cycles does the Songling system have?", "back": "Exactly four, as Galias and Tucker prove with interval arithmetic.", "page": 2},
   {"front": "What does the Songling system disprove?", "back": "The conjecture that a quadratic system has at most three limit cycles.", "page": 2},
@@ -60,11 +86,12 @@ export function mockCancel(id: string) {
 
 const LATEX = "Here it is:\n\n```latex\n\\mathcal{Z}_{\\kappa}(t) = \\int_{0}^{\\infty} \\frac{e^{-\\lambda s}\\sin(\\omega s)}{1+s^{2}}\\,ds\n```\n\nRendered:\n\n$$\\mathcal{Z}_{\\kappa}(t) = \\int_{0}^{\\infty} \\frac{e^{-\\lambda s}\\sin(\\omega s)}{1+s^{2}}\\,ds$$";
 
-export async function mockAsk(onEvent: (e: ChatEvent) => void, mode: "chat" | "cards" = "chat", id = "", request?: unknown) {
+export async function mockAsk(onEvent: (e: ChatEvent) => void, mode: "chat" | "cards" | "guide" = "chat", id = "", request?: unknown) {
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
   // For checks from the browser's console: what the last question sent.
   (window as unknown as { lastAsk: unknown }).lastAsk = request;
-  const last = (request as { messages?: { content: string }[] } | undefined)?.messages?.at(-1)?.content ?? "";
+  const { messages, library: shelf } = (request ?? {}) as { messages?: { content: string }[]; library?: { papers: ShelfPaper[]; focus?: string } | null };
+  const last = messages?.at(-1)?.content ?? "";
   if (/latex code block/i.test(last)) {
     onEvent({ type: "delta", text: LATEX });
     onEvent({ type: "done" });
@@ -77,11 +104,24 @@ export async function mockAsk(onEvent: (e: ChatEvent) => void, mode: "chat" | "c
     onEvent({ type: "done" });
     return;
   }
-  onEvent({ type: "status", text: "Searching the web: Songling limit cycles" });
+  // With the library on it cites one of its papers; asked to read a cited paper, it does.
+  const other = shelf?.papers.find((p) => p.id === shelf.focus) ?? shelf?.papers[0];
+  const lib = (page: number) => (other ? ` [lib: ${other.title.split(" ").slice(0, 2).join(" ")}, p. ${page}](#lib-${other.id.slice(0, 8)}-${page})` : "");
+  const abstract = /here is only its abstract/.test(last);
+  const text =
+    mode === "guide"
+      ? GUIDE
+      : shelf?.focus
+        ? `With the full text, the bound is sharper${lib(1)}: the two results agree on four cycles${lib(2)} [p. 2].`
+        : abstract
+          ? "Its abstract says only that the system has **at least four** limit cycles [lit: Shi 1980](https://doi.org/10.1360/ya1980-23-2-153). How it handles the smallest cycles would need the full paper."
+          : `${other ? `Your other papers treat the same question${lib(1)}, with a different method${lib(2)}.\n\n` : ""}${ANSWER}\n\n[read: Shi 1980 | A concrete example of the existence of four limit cycles for plane quadratic systems](#)\n[read: Quill 1999 | On the zorblax constant and its many uses](#)`;
+  onEvent({ type: "status", text: shelf ? "Searching your library: limit cycles" : "Searching the web: Songling limit cycles" });
   await wait(700);
-  for (let i = 0; i < ANSWER.length; i += 24) {
-    onEvent({ type: "delta", text: ANSWER.slice(i, i + 24) });
-    await wait(30);
+  if (stopped.has(id)) return;
+  for (let i = 0; i < text.length; i += 24) {
+    onEvent({ type: "delta", text: text.slice(i, i + 24) });
+    await wait(mode === "guide" ? 15 : 30);
   }
   onEvent({ type: "done" });
 }
@@ -211,3 +251,18 @@ export const mockOcr = {
   page: (page: number) => new Promise<ReturnType<typeof fakeLines>>((resolve) => setTimeout(() => resolve(fakeLines(page)), 900)),
   saved: async () => [] as { page: number; lines: ReturnType<typeof fakeLines> }[],
 };
+
+/** Cited papers: one has only its abstract, one can't be found, any other "arrives" as a paper already here. */
+export async function mockCited(c: Cited): Promise<Got> {
+  await new Promise((r) => setTimeout(r, 900));
+  if (/zorblax/.test(c.title)) return { status: "notFound", message: "Couldn't find a free PDF of this paper. Its publisher's page may let you download it.", page: "https://doi.org/10.1000/zorblax" };
+  const entry = new URLSearchParams(location.search).has("free") && library.get().value.papers.at(-1);
+  if (entry) return { status: "ready", entry };
+  return {
+    status: "abstract",
+    title: c.title,
+    byline: "Songling Shi (1980)",
+    text: "This paper gives a plane quadratic system with at least four limit cycles, one more than was thought possible.",
+    page: c.link || "https://doi.org/10.1360/ya1980-23-2-153",
+  };
+}

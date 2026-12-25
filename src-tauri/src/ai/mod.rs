@@ -15,14 +15,17 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use tauri::ipc::Channel;
 
+use crate::shelf;
 use events::{ChatEvent, ErrorKind, error};
-use prompt::{Message, Paper, Reach};
+use prompt::{Message, Others, Paper, Reach};
 use providers::{CustomProvider, Kind, Provider, Settings};
 
 pub struct AiState {
     path: PathBuf,
-    /// Long documents' text, for searching (see `book`).
-    books: PathBuf,
+    /// The documents' texts, for searching (see `book` and `shelf`).
+    texts: PathBuf,
+    /// The papers each open chat may look in, for its tool server.
+    scopes: PathBuf,
     settings: Mutex<Settings>,
     running: Mutex<HashMap<String, tokio::task::AbortHandle>>,
     /// Claude and Codex chats that keep their process open between questions.
@@ -32,11 +35,15 @@ pub struct AiState {
 }
 
 impl AiState {
-    pub fn new(config_dir: PathBuf, cache_dir: PathBuf) -> AiState {
+    pub fn new(config_dir: PathBuf, texts: PathBuf, cache_dir: PathBuf) -> AiState {
         let path = config_dir.join("ai.json");
         let settings = Settings::load(&path);
-        let books = cache_dir.join("books");
-        AiState { path, books, settings: Mutex::new(settings), running: Mutex::new(HashMap::new()), chats: Arc::default(), listed: Mutex::default() }
+        let scopes = cache_dir.join("scopes");
+        // Left by the last run, and by versions that kept books' texts here.
+        for old in [scopes.clone(), cache_dir.join("books")] {
+            let _ = std::fs::remove_dir_all(old);
+        }
+        AiState { path, texts, scopes, settings: Mutex::new(settings), running: Mutex::new(HashMap::new()), chats: Arc::default(), listed: Mutex::default() }
     }
 
     fn update<T>(&self, f: impl FnOnce(&mut Settings) -> T) -> Result<T, String> {
@@ -76,6 +83,7 @@ pub struct Overview {
     providers: Vec<ProviderView>,
     default_provider: Option<String>,
     web: bool,
+    library: bool,
 }
 
 /// Every provider with whether it's ready to answer. Checks the command-line tools, which
@@ -110,7 +118,7 @@ pub async fn ai_overview(state: State<'_, AiState>) -> Result<Overview, String> 
             ProviderView { model, effort: s.efforts.get(&p.id).cloned(), key_hint, state, version, pictures, provider: p }
         })
         .collect();
-    Ok(Overview { providers, default_provider: s.default_provider.clone(), web: s.web })
+    Ok(Overview { providers, default_provider: s.default_provider.clone(), web: s.web, library: s.library })
 }
 
 #[tauri::command]
@@ -240,6 +248,11 @@ pub fn ai_set_web(state: State<'_, AiState>, web: bool) -> Result<(), String> {
     state.update(|s| s.web = web)
 }
 
+#[tauri::command]
+pub fn ai_set_library(state: State<'_, AiState>, library: bool) -> Result<(), String> {
+    state.update(|s| s.library = library)
+}
+
 /// Saves a key in the system keychain and returns the hint shown in its place.
 #[tauri::command]
 pub async fn ai_set_key(state: State<'_, AiState>, provider: String, key: String) -> Result<String, String> {
@@ -329,13 +342,26 @@ pub struct AskRequest {
     web: bool,
     paper: Paper,
     messages: Vec<Message>,
-    /// What the answer is for: a chat reply, or flashcards as JSON.
+    /// What the answer is for: a chat reply, flashcards as JSON, or a study guide.
     #[serde(default)]
     mode: Mode,
     /// The chat this question belongs to. With one, Claude and Codex keep the chat open
     /// between questions.
     #[serde(default)]
     chat: Option<String>,
+    /// The rest of the library, when the chat may look there.
+    #[serde(default)]
+    library: Option<LibraryAsk>,
+}
+
+/// The papers a question may look in, besides the one it's about.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryAsk {
+    papers: Vec<shelf::Paper>,
+    /// A paper the question asks to read closely, by id.
+    #[serde(default)]
+    focus: Option<String>,
 }
 
 #[derive(Deserialize, Default, Clone, Copy, PartialEq)]
@@ -344,6 +370,8 @@ pub enum Mode {
     #[default]
     Chat,
     Cards,
+    /// A study guide, in Markdown.
+    Guide,
 }
 
 /// Sends events to the chat panel, and makes sure it gets exactly one Done or Error.
@@ -362,14 +390,6 @@ impl Emitter {
     }
 }
 
-/// Saves a long document's text, so the model can search it. The chat sends the rest of the
-/// question's context as usual, with the document's id.
-#[tauri::command]
-pub async fn ai_store_book(state: State<'_, AiState>, id: String, title: String, pages: Vec<String>) -> Result<(), String> {
-    let dir = state.books.clone();
-    blocking(move || crate::book::store(&dir, &id, &crate::book::BookText { title, pages }).map(|_| ())).await?
-}
-
 /// The pages a prompt's text already has, from its [Page N] markers, as indexes.
 fn pages_in(text: &str) -> std::collections::HashSet<usize> {
     text.match_indices("[Page ")
@@ -384,7 +404,8 @@ fn pages_in(text: &str) -> std::collections::HashSet<usize> {
 #[allow(clippy::too_many_arguments)]
 async fn answer(
     chats: Arc<live::Chats>,
-    books: PathBuf,
+    texts: PathBuf,
+    scopes: PathBuf,
     p: Provider,
     model: Option<String>,
     effort: Option<String>,
@@ -394,15 +415,34 @@ async fn answer(
     let noun = req.paper.noun();
     prompt::check_images(&req.messages).map_err(|e| error(e, ErrorKind::Other))?;
     // A long document's text, if it was saved for searching.
-    let book = req.paper.book.as_deref().and_then(|id| crate::book::path_of(&books, id)).filter(|p| p.is_file());
-    let chat_mode = req.mode == Mode::Chat;
+    let book = req.paper.book.as_deref().and_then(|id| crate::book::path_of(&texts, id)).filter(|p| p.is_file());
+    let mode = req.mode;
+    let chat_mode = mode == Mode::Chat;
+    let instructions = |web, reach, others| match mode {
+        Mode::Chat => prompt::system(web, noun, reach, others),
+        Mode::Cards => prompt::cards_system(noun),
+        Mode::Guide => prompt::guide_system(noun, reach),
+    };
+    let library = req.library.take().filter(|l| chat_mode && !l.papers.is_empty());
     match p.kind {
         Kind::Claude | Kind::Codex => {
             let web = req.web && chat_mode;
             // Cards are written from the pages sent, without tools.
-            let book = book.filter(|_| chat_mode);
+            let book = book.filter(|_| mode != Mode::Cards);
             let reach = Reach::of(&req.paper, book.is_some(), false);
-            let system = if req.mode == Mode::Cards { prompt::cards_system(noun) } else { prompt::system(web, noun, reach) };
+            // The chat's tool server reads which papers it may use from a file, written again for
+            // each question. It keeps its name, so the chat's process goes on.
+            let scope = match library {
+                Some(l) => {
+                    let path = crate::book::path_of(&scopes, req.chat.as_deref().unwrap_or(&req.id)).ok_or_else(|| error("Bad chat id.", ErrorKind::Other))?;
+                    let (scope, to) = (shelf::Scope { texts, papers: l.papers }, path.clone());
+                    blocking(move || shelf::write_scope(&to, &scope)).await.and_then(|r| r).map_err(|e| error(e, ErrorKind::Other))?;
+                    Some(path)
+                }
+                None => None,
+            };
+            let others = if scope.is_some() { Others::Tools } else { Others::None };
+            let system = instructions(web, reach, others);
             if let (Mode::Chat, Some(chat)) = (req.mode, req.chat.as_deref()) {
                 let cli = if p.kind == Kind::Claude { live::Cli::Claude } else { live::Cli::Codex };
                 let q = live::Question {
@@ -416,6 +456,7 @@ async fn answer(
                     web,
                     reach,
                     book: book.as_deref(),
+                    library: scope.as_deref(),
                 };
                 if live::ask(&chats, q, emit).await? {
                     return Ok(());
@@ -423,7 +464,7 @@ async fn answer(
             }
             let prompt = prompt::transcript(&req.paper, reach, &req.messages);
             let images = prompt::pictures(&req.messages);
-            let ask = cli::Ask { system: &system, prompt: &prompt, model: model.as_deref(), effort: effort.as_deref(), web, book: book.as_deref(), images: &images };
+            let ask = cli::Ask { system: &system, prompt: &prompt, model: model.as_deref(), effort: effort.as_deref(), web, book: book.as_deref(), library: scope.as_deref(), images: &images };
             if p.kind == Kind::Claude { cli::ask_claude(ask, emit).await } else { cli::ask_codex(ask, emit).await }
         }
         Kind::Api => {
@@ -436,9 +477,11 @@ async fn answer(
             // These APIs have no web search here yet, so the model is told not to claim any.
             let book = book.filter(|_| chat_mode);
             let reach = Reach::of(&req.paper, false, book.is_some());
-            let system = if req.mode == Mode::Cards { prompt::cards_system(noun) } else { prompt::system(false, noun, reach) };
+            let others = if library.is_some() { Others::Passages } else { Others::None };
+            let system = instructions(false, reach, others);
             // The passages go with the question only, so the chat before it stays the same and
             // providers that cache prompts can reuse it.
+            let asked = req.messages.last().map(|m| m.content.clone()).unwrap_or_default();
             if let (Some(path), Some(last)) = (book, req.messages.last_mut()) {
                 emit(ChatEvent::Status { text: "Searching the book…".into() });
                 let sent = pages_in(&req.paper.text);
@@ -446,6 +489,11 @@ async fn answer(
                 let path = path.clone();
                 let found = blocking(move || crate::book::excerpts(&path, &sent, &question)).await.unwrap_or_default();
                 last.content = prompt::with_excerpts(&last.content, &found);
+            }
+            if let (Some(l), Some(last)) = (library, req.messages.last_mut()) {
+                emit(ChatEvent::Status { text: "Searching your library…".into() });
+                let found = blocking(move || shelf::passages(&texts, &l.papers, &asked, l.focus.as_deref())).await.unwrap_or_default();
+                last.content = prompt::with_library(&last.content, &found);
             }
             let messages = prompt::api_messages(&system, &req.paper, reach, &req.messages);
             let pictures = req.messages.iter().any(|m| m.images.iter().any(|i| !i.is_empty()));
@@ -464,14 +512,14 @@ pub async fn ai_ask(state: State<'_, AiState>, request: AskRequest, on_event: Ch
     let effort = s.efforts.get(&provider.id).cloned();
     let id = request.id.clone();
     let chats = state.chats.clone();
-    let books = state.books.clone();
+    let (texts, scopes) = (state.texts.clone(), state.scopes.clone());
     // An API model asked with a picture shows whether it can see one.
     let tried = (provider.kind == Kind::Api && request.messages.iter().any(|m| m.images.iter().any(|i| !i.is_empty())))
         .then(|| model.as_deref().map(|m| providers::picture_key(&provider.id, m)))
         .flatten();
     let task = tokio::spawn(async move {
         let mut emitter = Emitter { channel: on_event, ended: false };
-        let result = answer(chats, books, provider, model, effort, request, &mut |e| emitter.send(e)).await;
+        let result = answer(chats, texts, scopes, provider, model, effort, request, &mut |e| emitter.send(e)).await;
         let sees = match &result {
             Ok(()) => Some(true),
             Err(ChatEvent::Error { kind: ErrorKind::Pictures, .. }) => Some(false),
@@ -504,4 +552,7 @@ pub fn ai_cancel(state: State<'_, AiState>, id: String) {
 #[tauri::command]
 pub fn ai_end_chat(state: State<'_, AiState>, chat: String) {
     state.chats.end(&chat);
+    if let Some(scope) = crate::book::path_of(&state.scopes, &chat) {
+        let _ = std::fs::remove_file(scope);
+    }
 }

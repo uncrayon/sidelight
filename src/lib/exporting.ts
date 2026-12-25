@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Card } from "./cards";
+import { plainAnswer } from "./cited";
 import { sourceLabel, type PaperEntry } from "./library";
 import { byPosition, quoteText, type PaperDoc } from "./paperData";
 import { inTauri } from "./platform";
@@ -27,13 +28,15 @@ export const fileStem = (title: string) =>
 const quote = (text: string) => text.replace(/\s+/g, " ").trim().replace(/^/, "> ");
 const page = (p: number | null) => (p === null ? "" : ` (p. ${p + 1})`);
 
-/** A paper's highlights, notes, saved answers and cards as one Markdown document. */
+/** A paper's study guide, highlights, notes, saved answers and cards as one Markdown document. */
 export function paperMarkdown(entry: Pick<PaperEntry, "title" | "fileName" | "source">, doc: PaperDoc, cards: Card[]): string {
   const out: string[] = [`# ${entry.title || entry.fileName}`, ""];
   const s = entry.source;
   const where = s.kind === "file" ? entry.fileName : `[${sourceLabel(entry as PaperEntry)}](${s.url})`;
   out.push(`Source: ${where}  `, `Exported from Sidelight on ${new Date().toLocaleDateString()}`, "");
 
+  // Its headings go one level down, under the guide's own.
+  if (doc.guide) out.push("## Study guide", "", doc.guide.text.replace(/^(#+ )/gm, "#$1"), "", `*${doc.guide.model}*`, "");
   const highlights = [...doc.highlights].sort(byPosition);
   if (highlights.length) {
     out.push("## Highlights and notes", "");
@@ -47,7 +50,7 @@ export function paperMarkdown(entry: Pick<PaperEntry, "title" | "fileName" | "so
     for (const a of doc.answers) {
       out.push(`### ${a.question.replace(/\s+/g, " ").trim()}`, "");
       if (a.quote) out.push(`${quote(quoteText(a.quote))}${page(a.quote.page)}`, "");
-      out.push(a.answer.trim(), "", `*${a.model}*`, "");
+      out.push(plainAnswer(a.answer).trim(), "", `*${a.model}*`, "");
     }
   }
   if (cards.length) {

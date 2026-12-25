@@ -7,20 +7,22 @@ import { ankiText, fileStem, paperMarkdown, saveExport } from "../lib/exporting"
 import { textAt, textUnder, type Hit } from "../lib/geometry";
 import { findPaper, looksLikeLink, recordPage } from "../lib/library";
 import { resolveDest, type PageLink, type Target } from "../lib/links";
-import { paperDoc, resumeChat, startNewChat, type Highlight, type HighlightColor, type Quote, type Rect, type SavedAnswer } from "../lib/paperData";
+import { paperDoc, resumeChat, startNewChat, type ChatScope, type Highlight, type HighlightColor, type Quote, type Rect, type SavedAnswer } from "../lib/paperData";
 import { atTextSize, nounOf, pageLabel, searchDocument, type LoadedPaper, type OutlineEntry } from "../lib/document";
 import { useTextSize } from "../lib/textSize";
 import { hostOf, openExternal } from "./Answer";
 import { CardEditor, type EditorRequest } from "./CardEditor";
 import { CardsView } from "./CardsView";
 import { ChatPanel } from "./ChatPanel";
+import { GuideView, useGuide } from "./GuideView";
 import { NotesView } from "./NotesView";
 import { PaneResizer } from "./PaneResizer";
 import { SelectionMenu } from "./SelectionMenu";
 import { usePdfSelection } from "../lib/pdfSelection";
 import { AreaSelect, type AreaAsk } from "./AreaSelect";
 import { ScanBar } from "./ScanBar";
-import { recognitionOf, setActiveRecognition } from "../lib/ocr";
+import { recognitionOf, setActiveRecognition, useRecognition } from "../lib/ocr";
+import { storeText } from "../lib/shelf";
 import { Sidebar, type SidebarView } from "./Sidebar";
 import { Viewer, type Jump, type LinkHandlers, type Zoom } from "./Viewer";
 
@@ -140,6 +142,13 @@ export function Reader(p: Props) {
   useEffect(() => {
     recognition?.setFocus(tab.view.current);
   }, [recognition, tab.view.current]);
+  // The library's search reads what's recognized, a few pages at a time.
+  const recognized = useRecognition(recognition).done;
+  useEffect(() => {
+    if (!recognized) return;
+    const t = setTimeout(() => void storeText(tab.paper), 5000);
+    return () => clearTimeout(t);
+  }, [tab.paper, recognized]);
 
   // --- Highlights and notes
 
@@ -195,6 +204,7 @@ export function Reader(p: Props) {
     [store],
   );
   const persistChat = useCallback((chat: typeof doc.chat) => store.update((d) => ({ ...d, chat })), [store]);
+  const chooseScope = useCallback((scope: ChatScope) => store.update((d) => ({ ...d, scope })), [store]);
   const newChat = useCallback(() => store.update(startNewChat), [store]);
   const resume = useCallback((id: string) => store.update((d) => resumeChat(d, id)), [store]);
 
@@ -381,6 +391,7 @@ export function Reader(p: Props) {
   }, [active]);
 
   const provider = pickProvider(p.overview, null);
+  const guide = useGuide(store, tab.paper, provider);
 
   return (
     <div className="reader" data-active={active} aria-hidden={!active || undefined}>
@@ -425,6 +436,7 @@ export function Reader(p: Props) {
               onJump={jumpTo}
             />
           }
+          guide={<GuideView paper={tab.paper} doc={doc} writing={guide} provider={provider} onJump={jumpTo} onOpenSettings={p.onOpenSettings} />}
         />
       )}
       {p.sidebarOpen && <PaneResizer pane="sidebar" />}
@@ -541,6 +553,8 @@ export function Reader(p: Props) {
             initial={doc.chat}
             pastChats={doc.pastChats}
             onPersist={persistChat}
+            scope={doc.scope}
+            onScope={chooseScope}
             onNewChat={newChat}
             onResume={resume}
             savedIds={savedIds}
@@ -568,7 +582,7 @@ export function Reader(p: Props) {
               </span>
               <span className="link-preview-url">{preview.link.url}</span>
               <span className="link-preview-actions">
-                {looksLikeLink(preview.link.url) && /arxiv\.org|doi\.org|\.pdf($|\?)/i.test(preview.link.url) && (
+                {looksLikeLink(preview.link.url) && /arxiv\.org|alphaxiv\.org|doi\.org|\.pdf($|\?)/i.test(preview.link.url) && (
                   <button
                     className="sr-btn sr-btn-small"
                     onClick={() => {

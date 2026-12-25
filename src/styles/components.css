@@ -114,6 +114,7 @@
 .sr-cite { display: inline-flex; align-items: center; gap: var(--space-xs); height: 20px; box-sizing: border-box; padding: 0 6px; border-radius: var(--radius-s); font-family: var(--font-sans); font-size: 12px; line-height: 16px; font-weight: 700; font-style: normal; text-decoration: none; vertical-align: 1px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .sr-cite .sr-icon { width: 12px; height: 12px; }
 .sr-cite-paper { background: var(--accent-tint); color: var(--source-paper); }
+.sr-cite-lib { background: var(--library-tint); color: var(--source-library); }
 .sr-cite-lit { background: var(--literature-tint); color: var(--source-literature); }
 .sr-cite-web { background: var(--web-tint); color: var(--source-web); }
 .sr-cite-knowledge { color: var(--source-knowledge); border: 1px dashed currentColor; }

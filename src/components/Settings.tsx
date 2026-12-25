@@ -105,7 +105,8 @@ export function SettingsView({ platform, overview, onChanged, onBack, onUpdate }
               </ul>
               <p className="sr-caption sr-dim settings-note">
                 For your own use on this computer. Each question runs <code>claude -p</code> or <code>codex exec</code> in an
-                empty folder, with no access to your files and no tools but web search.
+                empty folder, with no access to your files and no tools but web search and Sidelight's own search of your
+                papers' text.
               </p>
 
               <span className="sr-group-label">API keys</span>
@@ -142,8 +143,28 @@ export function SettingsView({ platform, overview, onChanged, onBack, onUpdate }
                 </li>
                 <li className="sr-row">
                   <span className="sr-row-text">
-                    <label htmlFor="sw-web">Search the web when the paper isn't enough</label>
-                    <span className="sr-row-subtitle">Claude and Codex only. You can switch it for each chat.</span>
+                    <label htmlFor="sw-library">Look in your library when the paper isn't enough</label>
+                    <span className="sr-row-subtitle">
+                      With Claude and Codex. The search runs on this computer; only the pages it finds go to the model. API models
+                      are billed for them, so there you turn it on in each chat.
+                    </span>
+                  </span>
+                  <input
+                    id="sw-library"
+                    className="sr-switch"
+                    type="checkbox"
+                    role="switch"
+                    checked={overview.library}
+                    onChange={async (e) => {
+                      await ai.setLibrary(e.target.checked);
+                      await onChanged();
+                    }}
+                  />
+                </li>
+                <li className="sr-row">
+                  <span className="sr-row-text">
+                    <label htmlFor="sw-web">Search the web when that isn't enough either</label>
+                    <span className="sr-row-subtitle">Claude and Codex only. You can switch both for each chat.</span>
                   </span>
                   <input
                     id="sw-web"

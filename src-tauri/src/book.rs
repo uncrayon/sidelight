@@ -1,7 +1,8 @@
-//! Long documents. A book is too long to send whole with every question, so Sidelight keeps its
-//! text on disk and lets the model search it: Claude and Codex through a tool server that can
-//! read only that one book (this app, started with `--book-server`), and API models through
-//! excerpts found for each question.
+//! Documents' texts, kept in the app's data folder (`texts/<id>.json`), and long documents. A
+//! book is too long to send whole with every question, so the model searches its text: Claude
+//! and Codex through a tool server that can read only that one book (this app, started with
+//! `--book-server`), and API models through excerpts found for each question. `shelf` searches
+//! the whole library's texts together.
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -10,60 +11,38 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// A book's text as the reader extracted it: one string per page, first page first.
+/// A document's text as the reader extracted it: one string per page, first page first.
 #[derive(Serialize, Deserialize)]
 pub struct BookText {
     pub title: String,
     pub pages: Vec<String>,
 }
 
-/// Books kept at most; the ones used longest ago go first.
-const KEEP: usize = 40;
-
-/// Where a book's text is kept: `<dir>/<id>.json`. None for an id that isn't a plain name.
+/// Where a document's text is kept: `<dir>/<id>.json`. None for an id that isn't a plain name.
 pub fn path_of(dir: &Path, id: &str) -> Option<PathBuf> {
     let plain = !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     plain.then(|| dir.join(format!("{id}.json")))
 }
 
-/// Saves a book's text, unless the same text is already there.
+/// Saves a document's text, unless the same text is already there.
 pub fn store(dir: &Path, id: &str, book: &BookText) -> Result<PathBuf, String> {
     let path = path_of(dir, id).ok_or("Not a book id.")?;
     if let Ok(old) = load(&path)
         && old.pages == book.pages
         && old.title == book.title
     {
-        // Touch it, so it counts as used.
-        let _ = std::fs::File::options().append(true).open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
         return Ok(path);
     }
-    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create the books folder: {e}"))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create the texts folder: {e}"))?;
     let json = serde_json::to_vec(book).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.part");
-    std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| format!("Could not save the book's text: {e}"))?;
-    prune(dir);
+    std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| format!("Could not save the document's text: {e}"))?;
     Ok(path)
 }
 
 pub fn load(path: &Path) -> Result<BookText, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("Could not read the book's text: {e}"))?;
-    serde_json::from_slice(&bytes).map_err(|e| format!("The book's text is damaged: {e}"))
-}
-
-fn prune(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut books: Vec<(std::time::SystemTime, PathBuf)> = entries
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-        .collect();
-    if books.len() <= KEEP {
-        return;
-    }
-    books.sort_by_key(|b| std::cmp::Reverse(b.0));
-    for (_, path) in books.into_iter().skip(KEEP) {
-        let _ = std::fs::remove_file(path);
-    }
+    let bytes = std::fs::read(path).map_err(|e| format!("Could not read the document's text: {e}"))?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("The document's text is damaged: {e}"))
 }
 
 /// A book and its index, kept for the next question about it.
@@ -76,7 +55,7 @@ static LAST: std::sync::Mutex<Option<(PathBuf, std::time::SystemTime, std::sync:
 
 /// Loads a book and indexes it, or reuses the last one if its file hasn't changed.
 pub fn cached(path: &Path) -> Result<std::sync::Arc<Loaded>, String> {
-    let modified = std::fs::metadata(path).and_then(|m| m.modified()).map_err(|e| format!("Could not read the book's text: {e}"))?;
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).map_err(|e| format!("Could not read the document's text: {e}"))?;
     if let Some((p, m, l)) = LAST.lock().unwrap().as_ref()
         && p == path
         && *m == modified
@@ -143,7 +122,7 @@ fn fold_char(c: char, out: &mut String) {
 
 /// A page's text folded for searching, as chars, with the char of the original each came from.
 /// Whitespace runs become one space, and a word hyphenated across lines is joined.
-fn fold_page(text: &str) -> (Vec<char>, Vec<usize>) {
+pub(crate) fn fold_page(text: &str) -> (Vec<char>, Vec<usize>) {
     let orig: Vec<char> = text.chars().collect();
     let mut out = Vec::with_capacity(orig.len());
     let mut from = Vec::with_capacity(orig.len());
@@ -170,7 +149,7 @@ fn fold_page(text: &str) -> (Vec<char>, Vec<usize>) {
     (out, from)
 }
 
-fn tokens(folded: &[char]) -> impl Iterator<Item = (usize, String)> + '_ {
+pub(crate) fn tokens(folded: &[char]) -> impl Iterator<Item = (usize, String)> + '_ {
     let mut i = 0;
     std::iter::from_fn(move || {
         while i < folded.len() {
@@ -192,10 +171,88 @@ fn tokens(folded: &[char]) -> impl Iterator<Item = (usize, String)> + '_ {
     })
 }
 
-struct Page {
+/// A page's text ready to look for words and phrases in.
+pub(crate) struct Folded {
     folded: Vec<char>,
     from: Vec<usize>,
     orig: Vec<char>,
+}
+
+impl Folded {
+    pub fn new(text: &str) -> Folded {
+        let (folded, from) = fold_page(text);
+        Folded { folded, from, orig: text.chars().collect() }
+    }
+
+    pub fn has(&self, phrase: &[char]) -> bool {
+        find(&self.folded, phrase).is_some()
+    }
+
+    /// About `width` characters of the page around the phrase, or else its rarest word: `rare`
+    /// has the words searched for as the index knows them, rarest first.
+    pub fn excerpt(&self, phrase: &[char], rare: &[String], width: usize) -> String {
+        let word = || {
+            let mut best: Option<(usize, usize)> = None;
+            for (at, w) in tokens(&self.folded) {
+                let w = singular(w);
+                if let Some(rank) = rare.iter().position(|r| *r == w)
+                    && best.is_none_or(|(b, _)| rank < b)
+                {
+                    best = Some((rank, at));
+                }
+            }
+            best.map(|(_, at)| at)
+        };
+        let at = find(&self.folded, phrase).or_else(word).unwrap_or(0);
+        let centre = self.from.get(at).copied().unwrap_or(0);
+        let start = centre.saturating_sub(width / 3);
+        let end = (start + width).min(self.orig.len());
+        let start = end.saturating_sub(width).min(start);
+        let mut s: String = self.orig[start..end].iter().collect();
+        s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        format!("{}{s}{}", if start > 0 { "…" } else { "" }, if end < self.orig.len() { "…" } else { "" })
+    }
+}
+
+/// A word as the index has it, without a plural ending, so "limit cycle" finds "limit cycles".
+/// It only has to turn both into the same thing, in the index and in a search.
+pub(crate) fn singular(mut w: String) -> String {
+    if w.len() < 4 || !w.ends_with('s') || ["ss", "us", "is"].iter().any(|e| w.ends_with(e)) {
+        return w;
+    }
+    w.pop();
+    if w.len() > 4 && w.ends_with("ie") {
+        w.truncate(w.len() - 2);
+        w.push('y');
+    }
+    w
+}
+
+/// A search as typed: its words as the index has them, once each, and the whole of it as a phrase.
+pub(crate) fn query_parts(query: &str) -> (Vec<String>, Vec<char>) {
+    let (q, _) = fold_page(query);
+    let mut words: Vec<String> = tokens(&q).map(|(_, w)| singular(w)).collect();
+    words.sort();
+    words.dedup();
+    let s: String = q.iter().collect();
+    (words, s.trim().chars().collect())
+}
+
+/// How much a word tells pages apart: `df` of `n` pages have it.
+pub(crate) fn idf(n: usize, df: usize) -> f64 {
+    let (n, df) = (n as f64, df as f64);
+    ((n - df + 0.5) / (df + 0.5) + 1.0).ln()
+}
+
+/// A word's part of a page's BM25 score.
+pub(crate) fn bm25(idf: f64, tf: u32, len: u32, avg_len: f64) -> f64 {
+    let (k1, b) = (1.2, 0.75);
+    let tf = tf as f64;
+    idf * tf * (k1 + 1.0) / (tf + k1 * (1.0 - b + b * len as f64 / avg_len))
+}
+
+struct Page {
+    text: Folded,
     counts: HashMap<u32, u32>,
     len: u32,
 }
@@ -222,12 +279,12 @@ impl Index {
         let mut df: Vec<u32> = Vec::new();
         let mut list = Vec::with_capacity(pages.len());
         for text in pages {
-            let (folded, from) = fold_page(text);
+            let text = Folded::new(text);
             let mut counts: HashMap<u32, u32> = HashMap::new();
             let mut len = 0;
-            for (_, w) in tokens(&folded) {
+            for (_, w) in tokens(&text.folded) {
                 let next = terms.len() as u32;
-                let id = *terms.entry(w).or_insert(next);
+                let id = *terms.entry(singular(w)).or_insert(next);
                 if id as usize == df.len() {
                     df.push(0);
                 }
@@ -238,7 +295,7 @@ impl Index {
                 *n += 1;
                 len += 1;
             }
-            list.push(Page { folded, from, orig: text.chars().collect(), counts, len });
+            list.push(Page { text, counts, len });
         }
         let total: u64 = list.iter().map(|p| p.len as u64).sum();
         let avg_len = if list.is_empty() { 1.0 } else { (total as f64 / list.len() as f64).max(1.0) };
@@ -256,27 +313,9 @@ impl Index {
     /// The best pages for `query`, best first. A page with the exact phrase ranks above one
     /// that only has its words.
     pub fn search(&self, query: &str, limit: usize, width: usize, skip: &dyn Fn(usize) -> bool) -> Vec<Found> {
-        let (q, _) = fold_page(query);
-        let words: Vec<String> = {
-            let mut w: Vec<String> = tokens(&q).map(|(_, w)| w).collect();
-            w.sort();
-            w.dedup();
-            w
-        };
-        let ids: Vec<(u32, f64)> = words
-            .iter()
-            .filter_map(|w| self.terms.get(w))
-            .map(|&id| {
-                let n = self.pages.len() as f64;
-                let df = self.df[id as usize] as f64;
-                (id, ((n - df + 0.5) / (df + 0.5) + 1.0).ln())
-            })
-            .collect();
-        let phrase: Vec<char> = {
-            let s: String = q.iter().collect();
-            s.trim().chars().collect()
-        };
-        let (k1, b) = (1.2, 0.75);
+        let (words, phrase) = query_parts(query);
+        let ids: Vec<(u32, f64)> =
+            words.iter().filter_map(|w| self.terms.get(w)).map(|&id| (id, idf(self.pages.len(), self.df[id as usize] as usize))).collect();
         let mut scored: Vec<(f64, usize)> = self
             .pages
             .iter()
@@ -286,11 +325,10 @@ impl Index {
                 let mut score = 0.0;
                 for &(id, idf) in &ids {
                     if let Some(&tf) = p.counts.get(&id) {
-                        let tf = tf as f64;
-                        score += idf * tf * (k1 + 1.0) / (tf + k1 * (1.0 - b + b * p.len as f64 / self.avg_len));
+                        score += bm25(idf, tf, p.len, self.avg_len);
                     }
                 }
-                if phrase.len() > 2 && ids.len() > 1 && find(&p.folded, &phrase).is_some() {
+                if phrase.len() > 2 && ids.len() > 1 && p.text.has(&phrase) {
                     score *= 2.0;
                 }
                 (score, i)
@@ -299,25 +337,12 @@ impl Index {
             .collect();
         scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         scored.truncate(limit);
-        let rare: Vec<Vec<char>> = {
+        let rare: Vec<String> = {
             let mut by_rarity: Vec<(u32, &String)> = words.iter().filter_map(|w| self.terms.get(w).map(|id| (self.df[*id as usize], w))).collect();
             by_rarity.sort();
-            by_rarity.into_iter().map(|(_, w)| w.chars().collect()).collect()
+            by_rarity.into_iter().map(|(_, w)| w.clone()).collect()
         };
-        scored.into_iter().map(|(_, i)| Found { page: i, excerpt: self.excerpt(i, &phrase, &rare, width) }).collect()
-    }
-
-    /// About `width` characters of a page around the phrase, or else its rarest word.
-    fn excerpt(&self, i: usize, phrase: &[char], rare: &[Vec<char>], width: usize) -> String {
-        let p = &self.pages[i];
-        let at = find(&p.folded, phrase).or_else(|| rare.iter().find_map(|w| find_word(&p.folded, w))).unwrap_or(0);
-        let centre = p.from.get(at).copied().unwrap_or(0);
-        let start = centre.saturating_sub(width / 3);
-        let end = (start + width).min(p.orig.len());
-        let start = end.saturating_sub(width).min(start);
-        let mut s: String = p.orig[start..end].iter().collect();
-        s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-        format!("{}{s}{}", if start > 0 { "…" } else { "" }, if end < p.orig.len() { "…" } else { "" })
+        scored.into_iter().map(|(_, i)| Found { page: i, excerpt: self.pages[i].text.excerpt(&phrase, &rare, width) }).collect()
     }
 }
 
@@ -326,20 +351,6 @@ fn find(hay: &[char], needle: &[char]) -> Option<usize> {
         return None;
     }
     hay.windows(needle.len()).position(|w| w == needle)
-}
-
-/// Where a whole word starts.
-fn find_word(hay: &[char], word: &[char]) -> Option<usize> {
-    let mut from = 0;
-    while let Some(at) = find(&hay[from..], word).map(|a| a + from) {
-        let before = at == 0 || !hay[at - 1].is_alphanumeric();
-        let after = hay.get(at + word.len()).is_none_or(|c| !c.is_alphanumeric());
-        if before && after {
-            return Some(at);
-        }
-        from = at + 1;
-    }
-    None
 }
 
 // --- What the tools answer -----------------------------------------------------------------
@@ -367,13 +378,18 @@ pub fn search_text(index: &Index, query: &str) -> String {
 }
 
 pub fn read_text(book: &BookText, first: i64, last: i64) -> String {
+    read_pages(book, first, last, "book")
+}
+
+/// The pages from `first` to `last` with their markers; `noun` is what the document is called.
+pub(crate) fn read_pages(book: &BookText, first: i64, last: i64, noun: &str) -> String {
     let n = book.pages.len() as i64;
     if n == 0 {
-        return "The book has no pages.".into();
+        return format!("The {noun} has no pages.");
     }
     let (a, b) = if first <= last { (first, last) } else { (last, first) };
     if b < 1 || a > n {
-        return format!("The book has pages 1 to {n}.");
+        return format!("The {noun} has pages 1 to {n}.");
     }
     let (a, b) = (a.max(1) as usize, b.min(n) as usize);
     let mut out = String::new();
@@ -421,42 +437,80 @@ fn tools() -> Value {
 
 const VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 
-/// Answers one JSON-RPC message from the model's app, or None for a notification.
-fn handle(msg: &Value, book: &BookText, index: &Index) -> Option<Value> {
-    let id = msg.get("id")?.clone();
-    let method = msg["method"].as_str().unwrap_or_default();
-    let result = match method {
-        "initialize" => {
-            let asked = msg["params"]["protocolVersion"].as_str().unwrap_or_default();
-            let version = if VERSIONS.contains(&asked) { asked } else { "2025-06-18" };
-            json!({
-                "protocolVersion": version,
-                "capabilities": { "tools": {} },
-                "serverInfo": { "name": "sidelight-book", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": format!("Search and read \"{}\", the book the person is reading.", book.title),
-            })
-        }
-        "ping" => json!({}),
-        "tools/list" => json!({ "tools": tools() }),
-        "tools/call" => {
-            let args = &msg["params"]["arguments"];
-            let text = match msg["params"]["name"].as_str() {
-                Some(SEARCH) => search_text(index, args["query"].as_str().unwrap_or_default()),
-                Some(READ) => {
-                    let num = |v: &Value| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).unwrap_or(0);
-                    read_text(book, num(&args["first"]), num(&args["last"]))
-                }
-                _ => return Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": "Unknown tool." } })),
-            };
-            json!({ "content": [{ "type": "text", "text": text }], "isError": false })
-        }
-        _ => return Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Not supported." } })),
-    };
-    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+/// A number the model gave, as a number or in quotes.
+pub(crate) fn number(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
 }
 
-/// Runs the tool server for the book at `path`, over stdin and stdout, until stdin closes.
-/// The model's app starts it; it reads that one file and nothing else.
+/// A small tool server: what it's called, what it says of itself, its tools, and what each
+/// answers (None for a tool it doesn't have).
+pub(crate) struct Server<'a> {
+    pub name: &'a str,
+    pub instructions: String,
+    pub tools: Value,
+    pub call: &'a dyn Fn(&str, &Value) -> Option<String>,
+}
+
+impl Server<'_> {
+    /// Answers one JSON-RPC message from the model's app, or None for a notification.
+    pub fn handle(&self, msg: &Value) -> Option<Value> {
+        let id = msg.get("id")?.clone();
+        let method = msg["method"].as_str().unwrap_or_default();
+        let result = match method {
+            "initialize" => {
+                let asked = msg["params"]["protocolVersion"].as_str().unwrap_or_default();
+                let version = if VERSIONS.contains(&asked) { asked } else { "2025-06-18" };
+                json!({
+                    "protocolVersion": version,
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": self.name, "version": env!("CARGO_PKG_VERSION") },
+                    "instructions": self.instructions,
+                })
+            }
+            "ping" => json!({}),
+            "tools/list" => json!({ "tools": self.tools }),
+            "tools/call" => {
+                let name = msg["params"]["name"].as_str().unwrap_or_default();
+                match (self.call)(name, &msg["params"]["arguments"]) {
+                    Some(text) => json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
+                    None => return Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": "Unknown tool." } })),
+                }
+            }
+            _ => return Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Not supported." } })),
+        };
+        Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+    }
+
+    /// Answers over stdin and stdout until stdin closes.
+    pub fn run(&self) {
+        let stdin = std::io::stdin();
+        let mut stdout = std::io::stdout().lock();
+        for line in stdin.lock().lines() {
+            let Ok(line) = line else { break };
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+            if let Some(reply) = self.handle(&msg)
+                && writeln!(stdout, "{reply}").and_then(|_| stdout.flush()).is_err()
+            {
+                break;
+            }
+        }
+    }
+}
+
+fn answer(tool: &str, args: &Value, book: &BookText, index: &Index) -> Option<String> {
+    match tool {
+        SEARCH => Some(search_text(index, args["query"].as_str().unwrap_or_default())),
+        READ => Some(read_text(book, number(&args["first"]).unwrap_or(0), number(&args["last"]).unwrap_or(0))),
+        _ => None,
+    }
+}
+
+fn about(book: &BookText) -> String {
+    format!("Search and read \"{}\", the book the person is reading.", book.title)
+}
+
+/// Runs the tool server for the book at `path`. The model's app starts it; it reads that one
+/// file and nothing else.
 pub fn serve(path: &Path) -> i32 {
     let book = match load(path) {
         Ok(b) => b,
@@ -466,17 +520,7 @@ pub fn serve(path: &Path) -> i32 {
         }
     };
     let index = Index::new(&book.pages);
-    let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout().lock();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
-        if let Some(reply) = handle(&msg, &book, &index)
-            && writeln!(stdout, "{reply}").and_then(|_| stdout.flush()).is_err()
-        {
-            break;
-        }
-    }
+    Server { name: "sidelight-book", instructions: about(&book), tools: tools(), call: &|tool, args| answer(tool, args, &book, &index) }.run();
     0
 }
 
@@ -526,6 +570,18 @@ mod tests {
     }
 
     #[test]
+    fn finds_plurals_and_singulars() {
+        let index = Index::new(&["Four limit cycles.".into(), "One theory, one box.".into(), "Class analysis of a radius".into()]);
+        let pages = |q: &str| index.search(q, 5, 320, &|_| false).iter().map(|f| f.page).collect::<Vec<_>>();
+        assert_eq!(pages("cycle"), [0]);
+        assert_eq!(pages("theories"), [1]);
+        assert_eq!(pages("class"), [2]);
+        assert_eq!(pages("analysis"), [2]);
+        let long = [format!("{} The cycles meet here. {}", "word ".repeat(200), "word ".repeat(200))];
+        assert!(Index::new(&long).search("cycle", 1, 60, &|_| false)[0].excerpt.contains("cycles"));
+    }
+
+    #[test]
     fn joins_words_hyphenated_across_lines() {
         let index = Index::new(&book().pages);
         assert_eq!(index.search("information", 5, 320, &|_| false)[0].page, 2);
@@ -556,17 +612,20 @@ mod tests {
     fn answers_the_tool_protocol() {
         let b = book();
         let index = Index::new(&b.pages);
-        let init = handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-11-25" } }), &b, &index).unwrap();
+        let call = |tool: &str, args: &Value| answer(tool, args, &b, &index);
+        let server = Server { name: "sidelight-book", instructions: about(&b), tools: tools(), call: &call };
+        let handle = |msg: &Value| server.handle(msg);
+        let init = handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-11-25" } })).unwrap();
         assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
-        assert!(handle(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), &b, &index).is_none());
-        let list = handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), &b, &index).unwrap();
+        assert!(handle(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
+        let list = handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 2);
         let call = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": SEARCH, "arguments": { "query": "Zorblax" } } });
-        let text = handle(&call, &b, &index).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string();
+        let text = handle(&call).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string();
         assert!(text.contains("[Page 3]") && text.contains("417"), "{text}");
         let read = json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": READ, "arguments": { "first": "1", "last": 1 } } });
-        assert!(handle(&read, &b, &index).unwrap()["result"]["content"][0]["text"].as_str().unwrap().starts_with("[Page 1]"));
-        let other = handle(&json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": { "uri": "file:///etc/hostname" } }), &b, &index).unwrap();
+        assert!(handle(&read).unwrap()["result"]["content"][0]["text"].as_str().unwrap().starts_with("[Page 1]"));
+        let other = handle(&json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": { "uri": "file:///etc/hostname" } })).unwrap();
         assert_eq!(other["error"]["code"], -32601);
     }
 

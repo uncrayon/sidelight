@@ -4,6 +4,8 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::shelf;
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ErrorKind {
@@ -45,17 +47,24 @@ fn tool_status(name: &str) -> String {
         "WebFetch" | "web_fetch" => "Reading a web page…".into(),
         crate::book::SEARCH => "Searching the book…".into(),
         crate::book::READ => "Reading pages…".into(),
+        shelf::SEARCH => "Searching your library…".into(),
+        shelf::READ => "Reading a paper from your library…".into(),
+        shelf::LIST => "Looking through your library…".into(),
         other => format!("Using {other}…"),
     }
 }
 
-/// A book tool's call, with what it was asked: "Searching the book: Zorblax", "Reading pages 12–14".
-fn book_status(tool: &str, args: &Value) -> Option<String> {
+/// A book or library tool's call, with what it was asked: "Searching the book: Zorblax",
+/// "Reading pages 12–14".
+fn text_status(tool: &str, args: &Value) -> Option<String> {
     match tool {
-        crate::book::SEARCH => Some(match args["query"].as_str().filter(|q| !q.trim().is_empty()) {
-            Some(q) => format!("Searching the book: {}", truncate(q, 80)),
-            None => "Searching the book…".into(),
-        }),
+        crate::book::SEARCH | shelf::SEARCH => {
+            let place = if tool == shelf::SEARCH { "your library" } else { "the book" };
+            Some(match args["query"].as_str().filter(|q| !q.trim().is_empty()) {
+                Some(q) => format!("Searching {place}: {}", truncate(q, 80)),
+                None => format!("Searching {place}…"),
+            })
+        }
         crate::book::READ => {
             let num = |v: &Value| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()));
             Some(match (num(&args["first"]), num(&args["last"])) {
@@ -197,7 +206,7 @@ impl CodexStream {
                     Some("reasoning") => vec![status("Thinking…")],
                     Some("mcp_tool_call") if v["type"] == "item.started" => {
                         let tool = item["tool"].as_str().unwrap_or_default();
-                        vec![status(book_status(tool, &item["arguments"]).unwrap_or_else(|| tool_status(tool)))]
+                        vec![status(text_status(tool, &item["arguments"]).unwrap_or_else(|| tool_status(tool)))]
                     }
                     Some("web_search") => {
                         let query = item["query"].as_str().or(item["action"]["query"].as_str()).unwrap_or_default();
@@ -270,7 +279,7 @@ impl AppServerStream {
                     Some("reasoning") if !done => vec![status("Thinking…")],
                     Some("mcpToolCall") if !done => {
                         let tool = item["tool"].as_str().unwrap_or_default();
-                        vec![status(book_status(tool, &item["arguments"]).unwrap_or_else(|| tool_status(tool)))]
+                        vec![status(text_status(tool, &item["arguments"]).unwrap_or_else(|| tool_status(tool)))]
                     }
                     Some("webSearch") => {
                         let query = item["query"].as_str().unwrap_or_default();

@@ -1,7 +1,7 @@
 //! Claude and Codex through their command-line tools, which use the person's own
 //! subscription. Each question runs in an empty scratch folder with no tools but web search
-//! and, for a long document, the book tools, which read only that document. So text in a PDF
-//! can't get a model to read other files or run commands.
+//! and tools that read only the open book, or the papers of the library a chat may use. So text
+//! in a PDF can't get a model to read other files or run commands.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -14,6 +14,7 @@ use tokio::process::Command;
 
 use super::events::{ChatEvent, ClaudeStream, CodexStream, ErrorKind, codex_error, error};
 use super::prompt::{self, Picture};
+use crate::shelf;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -198,57 +199,69 @@ pub struct Ask<'a> {
     pub web: bool,
     /// A long document's text, for the book tools.
     pub book: Option<&'a Path>,
+    /// The list of the other papers the chat may use, for the library tools.
+    pub library: Option<&'a Path>,
     /// Pictures that go with the prompt.
     pub images: &'a [Picture],
 }
 
 const WEB_TOOLS: &str = "WebSearch,WebFetch";
 
-/// The book tools' server: this app, started to answer for one book's file. Codex keeps its own
-/// list of servers, so the name there is one the person is unlikely to have used.
-pub(super) const CLAUDE_BOOK: &str = "book";
-pub(super) const CODEX_BOOK: &str = "sidelight_book";
-
-pub(super) struct BookServer {
-    pub command: PathBuf,
-    pub args: Vec<String>,
+/// A tool server: this app, started to answer for one book's text, or for the papers in one
+/// chat's list. Codex keeps its own list of servers, so the names there are ones the person is
+/// unlikely to have used.
+struct ToolServer {
+    claude: &'static str,
+    codex: &'static str,
+    tools: &'static [&'static str],
+    command: PathBuf,
+    args: Vec<String>,
     /// What the server needs from this app's environment to start: an AppImage's libraries.
-    pub env: Vec<(String, String)>,
+    env: Vec<(String, String)>,
 }
 
-pub(super) fn book_server(book: &Path) -> Result<BookServer, ChatEvent> {
+/// The servers a question needs.
+fn servers(book: Option<&Path>, library: Option<&Path>) -> Result<Vec<ToolServer>, ChatEvent> {
+    if book.is_none() && library.is_none() {
+        return Ok(vec![]);
+    }
     let command = std::env::current_exe().map_err(|e| error(format!("Could not find Sidelight's own program: {e}"), ErrorKind::Other))?;
     // Tests run from a test program, which can't serve books: they point at the built app.
     #[cfg(test)]
     let command = std::env::var_os("SIDELIGHT_BOOK_SERVER").map(PathBuf::from).unwrap_or(command);
     let env = ["LD_LIBRARY_PATH"].iter().filter_map(|k| Some((k.to_string(), std::env::var(k).ok()?))).collect();
-    Ok(BookServer { command, args: vec!["--book-server".into(), book.to_string_lossy().into_owned()], env })
+    let env: Vec<(String, String)> = env;
+    let server = |claude, codex, tools, flag: &str, path: &Path| ToolServer {
+        claude,
+        codex,
+        tools,
+        command: command.clone(),
+        args: vec![flag.into(), path.to_string_lossy().into_owned()],
+        env: env.clone(),
+    };
+    let book = book.map(|p| server("book", "sidelight_book", &[crate::book::SEARCH, crate::book::READ], "--book-server", p));
+    let library = library.map(|p| server("library", "sidelight_library", &[shelf::SEARCH, shelf::READ, shelf::LIST], "--library-server", p));
+    Ok(book.into_iter().chain(library).collect())
 }
 
-fn claude_tools(web: bool, book: bool) -> String {
-    let mut tools: Vec<String> = vec![];
-    if web {
-        tools.push(WEB_TOOLS.into());
-    }
-    if book {
-        tools.extend([crate::book::SEARCH, crate::book::READ].map(|t| format!("mcp__{CLAUDE_BOOK}__{t}")));
-    }
-    tools.join(",")
+fn claude_tools(web: bool, servers: &[ToolServer]) -> String {
+    let web = web.then(|| WEB_TOOLS.to_string());
+    let ours = servers.iter().flat_map(|s| s.tools.iter().map(|t| format!("mcp__{}__{t}", s.claude)));
+    web.into_iter().chain(ours).collect::<Vec<_>>().join(",")
 }
 
-/// `-c` settings that give Codex the book tools.
-pub(super) fn codex_book_flags(book: &Path) -> Result<Vec<String>, ChatEvent> {
-    let server = book_server(book)?;
+/// `-c` settings that give Codex the book and library tools.
+pub(super) fn codex_tool_flags(book: Option<&Path>, library: Option<&Path>) -> Result<Vec<String>, ChatEvent> {
     let toml = |s: &str| serde_json::to_string(s).unwrap_or_default();
-    let mut flags = vec![
-        "-c".to_string(),
-        format!("mcp_servers.{CODEX_BOOK}.command={}", toml(&server.command.to_string_lossy())),
-        "-c".to_string(),
-        format!("mcp_servers.{CODEX_BOOK}.args=[{}]", server.args.iter().map(|a| toml(a)).collect::<Vec<_>>().join(",")),
-    ];
-    for (k, v) in &server.env {
-        flags.push("-c".into());
-        flags.push(format!("mcp_servers.{CODEX_BOOK}.env.{k}={}", toml(v)));
+    let mut flags = vec![];
+    for s in servers(book, library)? {
+        let args = s.args.iter().map(|a| toml(a)).collect::<Vec<_>>().join(",");
+        let mut set = |key: &str, value: String| flags.extend(["-c".to_string(), format!("mcp_servers.{}.{key}={value}", s.codex)]);
+        set("command", toml(&s.command.to_string_lossy()));
+        set("args", format!("[{args}]"));
+        for (k, v) in &s.env {
+            set(&format!("env.{k}"), toml(v));
+        }
     }
     Ok(flags)
 }
@@ -294,13 +307,19 @@ pub(super) fn claude_command(bin: &Path, scratch: &Scratch, ask: &Ask<'_>, live:
         .arg("--system-prompt-file")
         .arg(scratch.file("system.md", ask.system).map_err(|e| error(e, ErrorKind::Other))?);
     cmd.args(["--tools", if ask.web { WEB_TOOLS } else { "" }]);
-    if let Some(book) = ask.book {
-        let server = book_server(book)?;
-        let env: serde_json::Map<String, serde_json::Value> = server.env.into_iter().map(|(k, v)| (k, v.into())).collect();
-        let config = serde_json::json!({ "mcpServers": { CLAUDE_BOOK: { "type": "stdio", "command": server.command, "args": server.args, "env": env } } });
+    let servers = servers(ask.book, ask.library)?;
+    if !servers.is_empty() {
+        let list: serde_json::Map<String, serde_json::Value> = servers
+            .iter()
+            .map(|s| {
+                let env: serde_json::Map<String, serde_json::Value> = s.env.iter().map(|(k, v)| (k.clone(), v.clone().into())).collect();
+                (s.claude.to_string(), serde_json::json!({ "type": "stdio", "command": s.command, "args": s.args, "env": env }))
+            })
+            .collect();
+        let config = serde_json::json!({ "mcpServers": list });
         cmd.arg("--mcp-config").arg(scratch.file("mcp.json", &config.to_string()).map_err(|e| error(e, ErrorKind::Other))?);
     }
-    let allowed = claude_tools(ask.web, ask.book.is_some());
+    let allowed = claude_tools(ask.web, &servers);
     if !allowed.is_empty() {
         cmd.args(["--allowedTools", &allowed]);
     }
@@ -353,9 +372,7 @@ pub async fn ask_codex(ask: Ask<'_>, emit: &mut (dyn FnMut(ChatEvent) + Send)) -
     for feature in CODEX_OFF {
         cmd.args(["--disable", feature]);
     }
-    if let Some(book) = ask.book {
-        cmd.args(codex_book_flags(book)?);
-    }
+    cmd.args(codex_tool_flags(ask.book, ask.library)?);
     if let Some(m) = ask.model {
         cmd.args(["--model", m]);
     }

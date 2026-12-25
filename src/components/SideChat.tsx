@@ -3,7 +3,9 @@ import { ArrowUp, LoaderCircle, Square, X } from "lucide-react";
 import { ai, errorText, textOnly, type Provider } from "../lib/ai";
 import { reduce, type Msg } from "../lib/chat";
 import { newId } from "../lib/docs";
+import type { LibraryScope } from "../lib/paperData";
 import { documentContext } from "../lib/paperText";
+import { libraryFor } from "../lib/shelf";
 import { chatTurns, nounOf, type LoadedPaper } from "../lib/document";
 import { Answer } from "./Answer";
 import { DictationError, DictationRow, insertDictated, MicButton, useDictation } from "./Dictation";
@@ -19,6 +21,8 @@ interface Props {
   active: boolean;
   provider: Provider | null;
   web: boolean;
+  /** Where the main chat's answers may look in the library: the same here. */
+  library: LibraryScope;
   paper: LoadedPaper;
   current: number;
   /** The main chat up to the message the passage came from, with its pictures. */
@@ -35,7 +39,7 @@ const nameOf = (p: Provider) => (p.kind === "claude" ? "Claude" : p.kind === "co
  * A short conversation about a passage of the chat, kept out of the main chat. It knows the
  * paper and the chat up to that passage; closing it throws it away.
  */
-export function SideChat({ id, active, provider, web, paper, current, history, quote, place, onJump, onClose }: Props) {
+export function SideChat({ id, active, provider, web, library, paper, current, history, quote, place, onJump, onClose }: Props) {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [draft, setDraft] = useState("");
   const running = useRef<string | null>(null);
@@ -80,7 +84,7 @@ export function SideChat({ id, active, provider, web, paper, current, history, q
       const turns = await chatTurns(paper, asked, 0, textOnly(provider));
       const { context } = await documentContext(paper, provider, current);
       running.current = answer.id;
-      await ai.ask({ id: answer.id, provider: provider.id, web, paper: context, messages: turns, chat: id }, (e) =>
+      await ai.ask({ id: answer.id, provider: provider.id, web, library: libraryFor(library, paper.id), paper: context, messages: turns, chat: id }, (e) =>
         update(answer.id, (m) => reduce(m, e)),
       );
     } catch (e) {

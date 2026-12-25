@@ -39,6 +39,16 @@ export interface Overview {
   providers: Provider[];
   defaultProvider: string | null;
   web: boolean;
+  /** Whether answers from Claude and Codex may look in the rest of the library. */
+  library: boolean;
+}
+
+/** One of the library's papers, as the search and the models get it. */
+export interface ShelfPaper {
+  id: string;
+  title: string;
+  source: string;
+  preprint: boolean;
 }
 
 export type ChatEvent =
@@ -75,6 +85,9 @@ export function pickProvider(o: Overview | null, preferred?: string | null): Pro
   );
 }
 
+/** Claude and Codex, through their apps: they look things up themselves, on the person's plan. */
+export const usesTools = (p: Provider | null) => p?.kind === "claude" || p?.kind === "codex";
+
 /** The composer's short label: "Codex", "Claude · opus · high", "OpenRouter · deepseek/deepseek-r1" */
 export function pickerLabel(p: Provider): string {
   const name = p.kind === "claude" ? "Claude" : p.kind === "codex" ? "Codex" : p.name;
@@ -110,6 +123,7 @@ export const ai = {
   setDefault: (provider: string | null) => call<void>("ai_set_default", { provider }),
   setModel: (provider: string, model: string | null) => call<void>("ai_set_model", { provider, model }),
   setWeb: (web: boolean) => call<void>("ai_set_web", { web }),
+  setLibrary: (library: boolean) => call<void>("ai_set_library", { library }),
   setKey: (provider: string, key: string) => call<string>("ai_set_key", { provider, key }),
   removeKey: (provider: string) => call<void>("ai_remove_key", { provider }),
   addCustom: (name: string, baseUrl: string, key: string | null) => call<string>("ai_add_custom", { name, baseUrl, key }),
@@ -126,8 +140,6 @@ export const ai = {
     }
     return got;
   },
-  /** Keeps a long document's text for the model to search. */
-  storeBook: (id: string, title: string, pages: string[]) => call<void>("ai_store_book", { id, title, pages }),
   /** Closes the chat's open Claude or Codex process, when the reader leaves that chat. */
   endChat: (chat: string) => call<void>("ai_end_chat", { chat }),
   cancel: (id: string) => {
@@ -143,9 +155,11 @@ export const ai = {
       web: boolean;
       paper: PaperContext;
       messages: ChatTurn[];
-      mode?: "chat" | "cards";
+      mode?: "chat" | "cards" | "guide";
       /** The chat this belongs to: Claude and Codex keep it open between questions. */
       chat?: string;
+      /** The library's other papers the answer may use; `focus` is one to read closely. */
+      library?: { papers: ShelfPaper[]; focus?: string } | null;
     },
     onEvent: (e: ChatEvent) => void,
   ): Promise<void> {

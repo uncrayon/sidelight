@@ -2007,3 +2007,207 @@ body.resizing .reader-center {
 .side-chat-input.dictating textarea {
   flex-basis: 100%;
 }
+
+/* Where answers may look: the composer's first button and its menu */
+.composer-scope .sr-btn > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.menu.scope-menu {
+  left: 0;
+  right: 0;
+  min-width: 0;
+  max-height: min(70vh, 560px);
+  overflow-y: auto;
+}
+.scope-row {
+  min-height: 46px;
+}
+.scope-row .picker-text {
+  flex: 1;
+}
+.scope-row .picker-text small {
+  white-space: normal;
+}
+.scope-row:disabled {
+  opacity: var(--disabled-opacity);
+}
+.scope-fixed:hover,
+.scope-row:disabled:hover {
+  background: transparent;
+}
+.menu-item .scope-icon {
+  flex: none;
+  margin-left: 0;
+}
+.scope-library {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding: 0 var(--space-m) var(--space-s) 40px;
+}
+.scope-which {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+.scope-which .sr-btn[aria-checked="true"] {
+  background: var(--accent-bg);
+  color: var(--on-accent);
+}
+.scope-library .picker-filter {
+  margin: 0;
+}
+.scope-papers {
+  display: flex;
+  flex-direction: column;
+  max-height: 216px;
+  overflow-y: auto;
+}
+.scope-paper {
+  flex: none;
+  padding: 0 var(--space-s);
+  font-size: 13px;
+}
+.scope-paper > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Papers an answer would be better with */
+.cited-papers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-s);
+}
+.cited-papers:empty {
+  display: none;
+}
+.cited-paper {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding: var(--space-s) 10px 10px;
+  border-radius: var(--radius-button);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.cited-title {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 700;
+}
+.cited-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-s);
+}
+.cited-open {
+  align-self: flex-start;
+}
+.abstract-only {
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-s);
+  color: var(--warning);
+  font-weight: 700;
+}
+.abstract-note {
+  flex-direction: column;
+  align-items: flex-start;
+}
+.read-note {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: left;
+  cursor: pointer;
+}
+.read-note:hover {
+  color: var(--fg);
+}
+
+/* The study guide in the sidebar */
+.guide .answer {
+  padding: 0 var(--space-s) var(--space-l);
+}
+.guide .side-head {
+  gap: var(--space-xs);
+}
+.guide-by {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.guide .answer ul,
+.guide .answer ol {
+  padding-left: var(--space-l);
+}
+.guide-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-s);
+}
+.guide-empty > .lucide {
+  width: 28px;
+  height: 28px;
+  stroke-width: 1.5;
+}
+.guide-empty .sr-btn {
+  margin-top: var(--space-s);
+}
+
+/* Searching the library */
+.library-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-s) var(--space-l);
+}
+.library-search .sr-entry {
+  flex: 1 1 320px;
+  max-width: 600px;
+  padding-right: 4px;
+}
+.library-search input[type="search"]::-webkit-search-cancel-button {
+  display: none;
+}
+.library-preparing {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+.library-hit {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.library-hit:hover {
+  background: var(--hover-bg);
+}
+.library-hit-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.library-hit mark {
+  background: transparent;
+  color: var(--fg);
+  font-weight: 700;
+}
+.library-none {
+  margin: var(--space-l) 0;
+}
